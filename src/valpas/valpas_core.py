@@ -60,6 +60,7 @@ def associate(
         'learning_rate':1e-3,
         'mask_probability':0.15,
         'scaling_method':'robust',
+        'missing_fill':'sample_median',
         'validation_split':0.2,
         'contrastive_args': None,
         'modality_split': None,
@@ -110,6 +111,17 @@ def associate(
         output_type (str): Output format ('sorted_list', 'correlation_matrix').
         filter_cutoff (float): Cutoff for filtering missing values.
         normalization (str): Normalization mode ('pre', 'post', 'none').
+            'none' (default): the input tables are not normalized.
+            'pre': each input table is z-scored as a whole (one mean and
+                one standard deviation per table, not per feature) before
+                the association is calculated.
+            'post': for two experiments (`infolder`), associations are
+                calculated per experiment and then combined. For a single
+                experiment (`infile`, with or without `infile2`) there is
+                nothing to combine, so 'post' is the same as 'none'.
+            Note: earlier versions z-scored each table for a single
+            experiment whatever the value given here. Use 'pre' to get
+            that behaviour back.
         min_counts (int): Filter out edges with fewer comparisons.
         transform_clr
         training_interactions
@@ -119,7 +131,18 @@ def associate(
         subset_args : dict, default = {}
             Keyword arguments to pass to subsetting function
         autoencoder_args : dict, default = {}
-            Keyword arguments to pass to autoencoder function
+            Keyword arguments to pass to autoencoder function. Two of them
+            control how the matrix is prepared for training:
+            'scaling_method': 'robust' (default) and 'standard' scale the
+                whole matrix with one centre and one spread (global
+                scaling). This keeps differences in level and spread
+                between features and suits tables that are already on a
+                matched scale, such as ratios. 'feature_zscore' scales each
+                feature to mean 0 and standard deviation 1 across samples
+                and is recommended when two omics tables differ in
+                abundance level or spread. 'none' applies no scaling.
+            'missing_fill': 'sample_median' (default) or 'feature_mean'.
+                Use 'feature_mean' with 'feature_zscore'.
         learncorr_args : dict, default = {}
             Keyword arguments to pass to learn correlation function
         confidence_args : dict, default = {}
@@ -169,8 +192,12 @@ def associate(
     thresholded = bool(threshold)
 
     if len(experiments) == 1:
+        if normalization not in ("pre", "post", "none"):
+            raise ValueError(f"Normalization mode '{normalization}' not supported.")
         experiment = experiments.pop()
-        experiment.pre_process(rm_low_conf_features=filter_cutoff, threshold=threshold, normalize=normalization, inplace=True)
+        # Only 'pre' normalizes a single experiment; 'post' has nothing to combine.
+        experiment.pre_process(rm_low_conf_features=filter_cutoff, threshold=threshold,
+                               normalize=(normalization == "pre"), inplace=True)
         result = experiment.associate(metric=association_type, thresholded=thresholded,
                                       training_interactions=training_interactions,
                                       transform_clr=transform_clr,

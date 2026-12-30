@@ -24,44 +24,106 @@ warnings.filterwarnings('ignore')
 class ProteomicsDataset(Dataset):
     """Dataset class for proteomics data with masking support"""
 
+    SCALING_METHODS = ('standard', 'robust', 'feature_zscore', 'none')
+    MISSING_FILLS = ('sample_median', 'feature_mean')
+
     def __init__(
         self,
         data: pd.DataFrame,
         scaler: Optional[Union[StandardScaler, RobustScaler]] = None,
         mask_probability: float = 0.15,
-        scaling_method: str = 'standard'
+        scaling_method: str = 'standard',
+        missing_fill: str = 'sample_median'
     ):
         """
         Initialize proteomics dataset
 
         Args:
             data: DataFrame with proteins as rows, samples as columns
-            scaler: Pre-fitted scaler, if None will fit new one
+            scaler: Pre-fitted scaler, if None will fit new one. For
+                'feature_zscore' the scaler must have been fitted on the
+                transposed matrix (one scaler column per feature/row).
             mask_probability: Probability of masking each value during training
-            scaling_method: 'standard', 'robust', or 'none'
+            scaling_method: How the matrix is scaled before training.
+                'standard': one mean and standard deviation for the whole
+                    matrix (global scaling; keeps differences in level and
+                    spread between features).
+                'robust': one median and interquartile range for the whole
+                    matrix (global scaling).
+                'feature_zscore': each feature (row) is scaled separately to
+                    mean 0 and standard deviation 1 across samples
+                    (population standard deviation, ddof=0). Recommended
+                    when features, or two omics tables, differ in abundance
+                    level or spread. A feature that is constant across
+                    samples becomes all zeros.
+                'none': no scaling.
+            missing_fill: How missing values are filled before scaling.
+                'sample_median' (default): median of the sample (column).
+                'feature_mean': mean of the observed values of the feature
+                    (row). Recommended with scaling_method='feature_zscore',
+                    because the filled cells then become 0 after scaling.
+                    A feature with no observed values raises a ValueError.
         """
+        if scaling_method not in self.SCALING_METHODS:
+            raise ValueError(
+                "scaling_method must be 'standard', 'robust', "
+                f"'feature_zscore', or 'none'; got {scaling_method!r}"
+            )
+        if missing_fill not in self.MISSING_FILLS:
+            raise ValueError(
+                "missing_fill must be 'sample_median' or 'feature_mean'; "
+                f"got {missing_fill!r}"
+            )
+
         self.original_data = data.copy()
         self.protein_names = data.index.tolist()
         self.sample_names = data.columns.tolist()
         self.mask_probability = mask_probability
+        self.scaling_method = scaling_method
+        self.missing_fill = missing_fill
 
         # Handle missing values
         if data.isnull().any().any():
-            print(f"Warning: Found {data.isnull().sum().sum()} missing values, filling with median")
-            data = data.fillna(data.median())
+            n_missing = data.isnull().sum().sum()
+            if missing_fill == 'feature_mean':
+                n_empty = int(data.isnull().all(axis=1).sum())
+                if n_empty > 0:
+                    raise ValueError(
+                        f"missing_fill='feature_mean' cannot fill {n_empty} "
+                        "feature(s) (rows) that have no observed values. "
+                        "Remove these features before training."
+                    )
+                print(f"Warning: Found {n_missing} missing values, filling with feature (row) mean")
+                data = data.T.fillna(data.mean(axis=1)).T
+            else:
+                print(f"Warning: Found {n_missing} missing values, filling with sample (column) median")
+                data = data.fillna(data.median())
 
         # Scaling
         if scaling_method == 'none':
             self.scaler = None
             self.scaled_data = data.values
+        elif scaling_method == 'feature_zscore':
+            # One mean and standard deviation per feature (row): the scaler
+            # works on columns, so it is fitted on the transposed matrix.
+            values_t = data.values.T
+            if scaler is None:
+                n_constant = int((np.ptp(data.values, axis=1) == 0).sum())
+                if n_constant > 0:
+                    print(
+                        f"Warning: {n_constant} feature(s) are constant across "
+                        "samples and are set to 0 by 'feature_zscore' scaling"
+                    )
+                self.scaler = StandardScaler().fit(values_t)
+            else:
+                self.scaler = scaler
+            self.scaled_data = self.scaler.transform(values_t).T
         else:
             if scaler is None:
                 if scaling_method == 'standard':
                     self.scaler = StandardScaler()
-                elif scaling_method == 'robust':
-                    self.scaler = RobustScaler()
                 else:
-                    raise ValueError("scaling_method must be 'standard', 'robust', or 'none'")
+                    self.scaler = RobustScaler()
 
                 # Fit scaler on flattened data
                 flat_data = data.values.flatten().reshape(-1, 1)
@@ -1304,6 +1366,7 @@ def train_proteomics_autoencoder(
     learning_rate: float = 1e-3,
     mask_probability: float = 0.15,
     scaling_method: str = 'robust',
+    missing_fill: str = 'sample_median',
     device: Optional[torch.device] = None,
     validation_split: float = 0.2,
     early_stopping_patience: int = 20,
@@ -1332,7 +1395,16 @@ def train_proteomics_autoencoder(
         epochs: Number of training epochs
         learning_rate: Learning rate for optimizer
         mask_probability: Probability of masking values during training
-        scaling_method: Method for scaling data
+        scaling_method: Method for scaling data: 'robust' (default) or
+            'standard' scale the whole matrix with one centre and one spread
+            (global scaling, keeps differences in level and spread between
+            features); 'feature_zscore' scales each feature (row) to mean 0
+            and standard deviation 1 across samples, recommended when two
+            omics tables differ in abundance level or spread; 'none' applies
+            no scaling.
+        missing_fill: Fill for missing values: 'sample_median' (default,
+            column median) or 'feature_mean' (mean of the observed values of
+            the row). Use 'feature_mean' with scaling_method='feature_zscore'.
         device: Device for training
         validation_split: Fraction of data for validation
         early_stopping_patience: Number of validation checks without improvement
@@ -1391,7 +1463,8 @@ def train_proteomics_autoencoder(
     dataset = ProteomicsDataset(
         data,
         mask_probability=mask_probability,
-        scaling_method=scaling_method
+        scaling_method=scaling_method,
+        missing_fill=missing_fill
     )
 
     # Create model — use ModalityAwareAutoencoder when modality_split is specified
