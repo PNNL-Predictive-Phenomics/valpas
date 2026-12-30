@@ -191,7 +191,7 @@ Extend shortlist notes with optional structured fields for the hypothesis, limit
 
 ## 10. Integration and export
 
-Extend the existing comparison result, manifest, bundle, HTML and figure exports; do not create a parallel reporting framework. Settle names and versioning against the implemented package's conventions. Use its documented schema-version migration mechanism for incompatible changes; never silently reinterpret old fields or ignore unknown substantive settings.
+Extend the existing comparison result, manifest, bundle, HTML and figure exports; do not create a parallel reporting framework. Settle names and versioning against the implemented package's conventions. Incompatible changes bump the single current schema version; older versions are rejected, not migrated (see the scope clarification above). Never silently reinterpret old fields or ignore unknown substantive settings.
 
 Add optional contract sections for:
 
@@ -221,9 +221,9 @@ Add local omission/group descriptions, query specificity and optional saved-reco
 
 ### S3. Add context and finish the export
 
-Add descriptive process panels, chemical-identity provenance, revised captions, schema migration and portable exports. Include one small synthetic example covering a distributed association, a condition-dominated pair, seed-sensitive AE nominations, missing evidence and abstention. Do not claim these synthetic cases demonstrate biological utility.
+Add descriptive process panels, chemical-identity provenance, revised captions, current-schema updates and portable exports. Include one small synthetic example covering a distributed association, a condition-dominated pair, seed-sensitive AE nominations, missing evidence and abstention. Do not claim these synthetic cases demonstrate biological utility.
 
-**Accepted when:** the report and tables agree; evidence sources remain distinct; process counts do not masquerade as enrichment; unknown-feature context is not presented as chemical identification; existing bundles still load through the supported migration path.
+**Accepted when:** the report and tables agree; evidence sources remain distinct; process counts do not masquerade as enrichment; unknown-feature context is not presented as chemical identification; current-schema bundles round-trip and older schema versions are rejected without migration.
 
 ### Focused test budget
 
@@ -236,7 +236,7 @@ Extend existing focused tests, rather than creating a separate review framework.
 - Candidate concentration under unequal eligibility, small pools and incomplete lists; a one-query eligible candidate is not universal.
 - Recurrence unavailable for one run; different configurations not merged.
 - Duplicate annotations, ambiguous chemical mappings, unassessed versus unsupported evidence and union-versus-single-output process counts.
-- Decision/session round-trip, safe rendering, old-bundle compatibility and no training/inference/network/full-scoring calls.
+- Decision/session round-trip, safe rendering, rejection of older bundle/session schema versions and no training/inference/network/full-scoring calls.
 
 One integrated synthetic report and one brief offline browser check are sufficient initially. Reuse the parent's performance infrastructure; do not add training benchmarks, parameter sweeps, repeated preflight checks or broad repository reviews. Rerun affected tests when fixing failures. Report unverified claims explicitly.
 

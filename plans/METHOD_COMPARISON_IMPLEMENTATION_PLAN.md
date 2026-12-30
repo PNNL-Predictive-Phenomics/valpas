@@ -1,12 +1,47 @@
 # Implementation plan: within-dataset method comparison
 
-**Current status — 2026-11-21: step-0 foundation integrated; S1–S3 pending.** A0–B3 implementation and historical validation records remain below, including B3's bounded target-scale stop rather than a completed target-scale comparison. This is **one unreleased feature**, not separately supported releases. Current result bundles use **schema 4 only** and sessions/shortlists **schema 2 only**, with no older-result/session loading, legacy payload projection or migration. Input/manifest and profile schemas remain 1; A1 input bundles remain distinct. The [current schema/API guide](../docs/COMPARISON_SCHEMA_V1.md#step-0-integrated-evidence-workspace-foundation) documents validated presentation roles, profile provenance, explicit pair plans with not-computed status, local source-separated biological context, structured decision notes, scientific/content/scope identities and bounded metadata omission.
+**Current status — 2026-12-30: development paused after step 0 (committed as `bb47acd`); S1–S3 not started. See [Resume here](#resume-here--paused-2026-12-30).** A0–B3 implementation and historical validation records remain below, including B3's bounded target-scale stop rather than a completed target-scale comparison. This is **one unreleased feature**, not separately supported releases. Current result bundles use **schema 4 only** and sessions/shortlists **schema 2 only**, with no older-result/session loading, legacy payload projection or migration. Input/manifest and profile schemas remain 1; A1 input bundles remain distinct. The [current schema/API guide](../docs/COMPARISON_SCHEMA_V1.md#step-0-integrated-evidence-workspace-foundation) documents validated presentation roles, profile provenance, explicit pair plans with not-computed status, local source-separated biological context, structured decision notes, scientific/content/scope identities and bounded metadata omission.
 
 Step 0 implements contract validation, persistence and transport, **not** the composed S1 evidence workspace, S2 omission/within-group/specificity/fidelity calculations or S3 process summaries/revised export workflow. See the [supplement's overriding scope clarification](valpas_method_comparison_user_utility_supplement.md#current-scope-clarification--step-0). Current validation is limited to the step-0 record below. All phase counts/artifact hashes and old-schema support statements below are **historical checkpoints**, not evidence for the current tree. Historic handoffs are retained unchanged.
 
+#### Resume here — paused 2026-12-30
+
+**Where things stand.** Branch `methodcomparison`; step 0 is committed as `bb47acd` on top of B3 (`23afc7a`). A0–B3 and step 0 are implemented. No S1–S3 code exists: step 0 added contract validation, persistence and transport only.
+
+**Next stage: S1, then S2, then S3**, as defined in [supplement §11](valpas_method_comparison_user_utility_supplement.md#11-minimal-implementation-sequence-and-acceptance).
+
+- **S1 — evidence workspace:** baseline-first presentation and candidate evidence cards, built on the step-0 contracts in [`contracts.py`](../src/valpas/comparison/contracts.py) (`PresentationRoles`, `ProfileProvenance`, `DecisionNotes`), the payload in [`browser.py`](../src/valpas/comparison/browser.py) and the assets under [`assets/`](../src/valpas/comparison/assets/).
+- **S2 — bounded diagnostics:** execute the persisted `PairDiagnosticPlan` declarations (pair-local omission, within-group residual correlation, query specificity, reconstruction fidelity). Until then `pair_diagnostics_status` is `not_computed` everywhere, and the distribution smoke checks assert that.
+- **S3 — context and export:** display of `BiologicalContext`, structured decision UI, finished export and the integrated synthetic example.
+
+**Scope rules that still bind.**
+
+- One unreleased feature: no backward compatibility, no migrations, no separate "supplement" container. Incompatible changes bump the single current schema version and older versions are rejected.
+- Descriptive inputs (roles, plans, context, notes) never change the scientific `comparison_id`; they are bound by `session_content_id`.
+- `omit_metadata` removes plans, biological context and selection provenance from the HTML payload only; the bundle keeps them.
+- No training, model loading or rescoring anywhere in `valpas.comparison`.
+
+**Reproduce the step-0 validation** from the repository root (the comparison suite takes roughly 70–125 s):
+
+```sh
+export PYTHONPATH="$(pwd)/src:$(pwd)/tests/comparison:$(pwd)/tools"
+/Users/d3p620/.pyenv/shims/python3 -m unittest discover -s tests/comparison -v
+/Users/d3p620/.pyenv/shims/python3 -m unittest discover -s tests/packaging
+```
+
+That interpreter is Python 3.12.3 with pandas/numpy/scipy but no `torch`, so expect the six `test_b3_production.py` errors and three `test_import_isolation` skips described in the record below.
+
+**Outstanding verification** (none of this has been run against the step-0 tree):
+
+1. The torch-dependent tests: six in `test_b3_production.py` and the three skipped legacy-export checks in `test_import_isolation.py`. Needs an interpreter with `torch`.
+2. The full distribution gate, `tools/validate_distribution.py`. The updated smoke expectations (result schema 4, session extension 2, `not_computed`, `contracts.py` in the module list) have never been exercised against a real installed bundle.
+3. Sphinx build and documentation examples (`tests/test_documentation_examples.py`).
+4. Cross-attention and other training suites under `tests/`.
+5. B3 scale benchmark; the existing B3 scale and distribution evidence predates step 0.
+
 #### Step-0 validation record — 2026-12-30
 
-Run with Python 3.12.3, which has pandas/numpy/scipy but **no `torch`**; log retained at `plans/validation/step0-comparison-tests.log`.
+Run with `/Users/d3p620/.pyenv/shims/python3` (Python 3.12.3, which has pandas/numpy/scipy but **no `torch`**) and `PYTHONPATH="$(pwd)/src:$(pwd)/tests/comparison:$(pwd)/tools"`; log retained at [`plans/validation/step0-comparison-tests.log`](validation/step0-comparison-tests.log) (force-added, because `.gitignore` excludes `*.log`).
 
 - `python3 -m unittest discover -s tests/comparison -v`: **267 tests, 0 failures, 6 errors, 3 skipped**. All six errors are in `test_b3_production.py` and are caused by the missing `torch` import (four raise `ModuleNotFoundError: No module named 'torch'` directly; the two `test_cli_exports_before_mutating_save_and_survives_legacy_failure` subtests fail to patch `valpas.io`, which cannot be imported without `torch`). These tests exercise the legacy association path, were **not run**, and are therefore unverified against the current tree. The three skips are the `test_import_isolation` legacy-export checks (`CrossExperiment`, `SingleExperiment`, `autoencoder`), skipped for the same missing dependency. Real-Chrome session/browser tests ran.
 - `python3 -m unittest discover -s tests/packaging`: **24 tests passed**. These check the validator's own logic (now result schema 4, session extension 2, `contracts.py` in the required module list); they do not build or install artifacts.
@@ -332,6 +367,10 @@ Recommended commit-sized sequence:
 8. B2 references and weighted summaries.
 9. B2 sessions, decisions, and figures.
 10. B3 production export hooks, packaging, and integration finish.
+11. Step 0 unified evidence-workspace contracts, current schemas and persistence (done, `bb47acd`).
+12. S1 evidence workspace: presentation roles, evidence card, abstention states (not started).
+13. S2 bounded diagnostics executing the persisted pair plans (not started).
+14. S3 biological/chemical context, decision UI, finished export and synthetic example (not started).
 
 Schema and scientific tests precede UI implementation. Reference evaluation consumes the established pools/ranks; it cannot redefine them. Bundle reload precedes publication figures. Production hooks come after the detached exporter, not before it.
 
