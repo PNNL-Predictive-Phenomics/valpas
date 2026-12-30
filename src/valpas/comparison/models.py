@@ -178,7 +178,6 @@ def validate_descriptor(d):
         elif isinstance(v, (list, tuple)):
             for child in v:
                 no_seed(child)
-    no_seed(config)
     for k in ("score_semantics", "supervision", "observation_selection"):
         if config[k] is not None:
             text(config[k], "configuration." + k, oid)
@@ -186,6 +185,7 @@ def validate_descriptor(d):
         keys(config["training_features"], ("namespace", "ids"), field="configuration.training_features", output_id=oid)
         namespace(config["training_features"]["namespace"], "configuration.training_features.namespace", oid)
         ids(config["training_features"]["ids"], "configuration.training_features.ids", oid)
+    no_seed(config)
     keys(d["provenance"], ("software", "source", "limitations"), field="provenance", output_id=oid)
     for k, v in d["provenance"].items():
         if v is not None:
@@ -348,6 +348,8 @@ class ComparisonInput:
 
     def __post_init__(self):
         validate_descriptor(self.descriptor)
+        if not isinstance(self.pairs, Mapping):
+            fail("data", "normalized pairs must be a mapping", self.output_id)
         object.__setattr__(self, "descriptor", freeze(self.descriptor))
         object.__setattr__(self, "pairs", freeze(self.pairs))
         object.__setattr__(self, "warnings", tuple(self.warnings))
@@ -407,9 +409,18 @@ class ComparisonManifest:
     diagnostic_requests: tuple = ()
     references: object = None
     query_groups: object = None
+    pair_diagnostic_plans: tuple = ()
+    biological_context: object = None
 
     def __post_init__(self):
         from .reference import validate_references
+        from .contracts import validate_workspace
+        object.__setattr__(self, "pair_diagnostic_plans", validate_workspace(
+            self.dataset, self.outputs, self.profiles, self.sample_metadata,
+            self.pair_diagnostic_plans, self.biological_context, self.report_settings))
+        object.__setattr__(self, "dataset", freeze(self.dataset))
+        object.__setattr__(self, "outputs", tuple(self.outputs))
+        object.__setattr__(self, "source_fingerprints", freeze(self.source_fingerprints))
         validate_references(self.dataset, self.outputs, self.references, self.query_groups)
         object.__setattr__(self, "diagnostic_requests", validate_b1(
             self.dataset, self.outputs, self.profiles, self.sample_metadata, self.diagnostic_requests))

@@ -13,15 +13,20 @@ import re
 
 from .models import fail, freeze, thaw, keys, ids, integer, text
 from .engine import canonical_json, normalized_descriptor
+from .contracts import DecisionNotes, PresentationRoles
+
+SESSION_SCHEMA_VERSION = 2
+EVIDENCE_NOTE_KEYS = tuple(DecisionNotes().to_dict())
+PRESENTATION_KEYS = tuple(PresentationRoles().to_dict())
 
 VIEW_KEYS = ('depth', 'query', 'candidate', 'pair', 'search', 'candidateSearch',
              'hidden', 'pins', 'referenceEndpoint', 'evidenceFilter', 'selectedLayer',
              'layers', 'queryOrder', 'candidateOrder')
 LAYER_KEYS = ('layer_id', 'color', 'group', 'order', 'include_fraction', 'h', 'omission')
 SCOPE_KEYS = ('query_ids', 'candidates', 'max_depth', 'report_pins', 'omit_metadata',
-              'output_ids', 'layer_ids', 'metadata_fields', 'reference_endpoint_ids')
+              'output_ids', 'layer_ids', 'metadata_fields', 'reference_endpoint_ids', 'presentation')
 DECISION_KEYS = ('decision_id', 'comparison_id', 'query_id', 'candidate_id', 'pool_policy',
-                 'depth', 'inspected_output_ids', 'decision', 'rationale', 'timestamp', 'view')
+                 'depth', 'inspected_output_ids', 'decision', 'rationale', 'evidence_notes', 'timestamp', 'view')
 DOCUMENT_KEYS = ('schema_version', 'kind', 'comparison_id', 'content_id', 'pool_policy',
                  'scope', 'view', 'notes', 'decisions', 'integrity_sha256')
 
@@ -32,17 +37,23 @@ def _digest(value):
 
 def session_content_id(result):
     """Scope-independent binding including descriptive data omitted by science ID."""
-    return _digest({'policy': 1, 'comparison_id': result.comparison_id,
+    return _digest({'policy': 2, 'comparison_id': result.comparison_id,
                     'dataset': thaw(result.dataset),
                     'outputs': [normalized_descriptor(o) for o in sorted(result.outputs, key=lambda o: o.output_id)],
                     'profiles': result.profiles.to_dict() if result.profiles else None,
                     'sample_metadata': result.sample_metadata.to_dict() if result.sample_metadata else None,
-                    'reference_provenance_hash': result.reference_provenance_hash})
+                    'reference_provenance_hash': result.reference_provenance_hash,
+                    'diagnostic_requests': [r.to_dict() for r in result.diagnostic_requests],
+                    'pair_diagnostic_plans': [p.to_dict() for p in result.pair_diagnostic_plans],
+                    'biological_context': result.biological_context.to_dict() if result.biological_context is not None else None})
 
 
 def report_scope(payload):
     """Explicit embedded capabilities; byte budget is not a semantic scope."""
-    return {'query_ids': payload['query_ids'],
+    presentation = thaw(payload['report_settings']['presentation'])
+    if payload['report_settings']['omit_metadata']:
+        presentation['selection_provenance'] = None
+    return {'presentation': presentation, 'query_ids': payload['query_ids'],
             'candidates': [{'query_id': q, 'candidate_ids': payload['details'][q]['candidate_ids']}
                            for q in payload['query_ids']],
             'max_depth': payload['report_settings']['max_interactive_depth'],
@@ -105,6 +116,12 @@ def _scope(scope):
         ids(scope[name], 'session.scope.' + name, allow_empty=name not in ('query_ids', 'output_ids'))
     _portable_integer(scope['max_depth'], 'session.scope.max_depth')
     _boolean(scope['omit_metadata'], 'session.scope.omit_metadata')
+    keys(scope['presentation'], PRESENTATION_KEYS, field='session.scope.presentation')
+    roles = PresentationRoles.from_dict(scope['presentation'])
+    _member(roles.baseline_output_id, scope['output_ids'], 'session.scope.presentation.baseline_output_id', nullable=True)
+    _subset(roles.exploratory_output_ids, scope['output_ids'], 'session.scope.presentation.exploratory_output_ids')
+    if scope['omit_metadata'] and roles.selection_provenance is not None:
+        fail('session.scope.presentation.selection_provenance', 'omitted metadata cannot be restored')
     _list(scope['candidates'], 'session.scope.candidates')
     seen = []
     for row in scope['candidates']:
@@ -163,7 +180,7 @@ def validate_view(view, scope):
 
 def _validate_document(doc, kind):
     keys(doc, DOCUMENT_KEYS, field=kind)
-    if type(doc['schema_version']) is not int or doc['schema_version'] != 1 or doc['kind'] != kind:
+    if type(doc['schema_version']) is not int or doc['schema_version'] != SESSION_SCHEMA_VERSION or doc['kind'] != kind:
         fail(kind, 'unsupported schema/kind; no migration is performed')
     text(doc['comparison_id'], kind + '.comparison_id')
     for name in ('content_id', 'integrity_sha256'):
@@ -198,6 +215,8 @@ def _validate_document(doc, kind):
         if list(decision['inspected_output_ids']) != [o for o in doc['scope']['output_ids'] if o not in view['hidden']]:
             fail(kind + '.inspected_output_ids', 'must equal visible inspected outputs in scope order')
         _string(decision['rationale'], kind + '.rationale', nonblank=True)
+        keys(decision['evidence_notes'], EVIDENCE_NOTE_KEYS, field=kind + '.evidence_notes')
+        DecisionNotes.from_dict(decision['evidence_notes'])
         stamp = decision['timestamp']
         if not isinstance(stamp, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z', stamp):
             fail(kind + '.timestamp', 'expected per-decision UTC RFC3339 timestamp with seconds and Z')
@@ -221,7 +240,7 @@ def _seal(doc):
 
 @dataclass(frozen=True)
 class Session:
-    """Immutable schema-v1 document. Use create/from_dict; direct input is validated."""
+    """Immutable schema-v2 document. Use create/from_dict; direct input is validated."""
     document: object
 
     def __post_init__(self):
@@ -242,7 +261,7 @@ class Session:
         from .browser import build_report_payload
         payload = build_report_payload(result, settings, include_session=False)
         scope = report_scope(payload)
-        doc = {'schema_version': 1, 'kind': 'valpas-shortlist' if cls is Shortlist else 'valpas-session',
+        doc = {'schema_version': SESSION_SCHEMA_VERSION, 'kind': 'valpas-shortlist' if cls is Shortlist else 'valpas-session',
                'comparison_id': result.comparison_id, 'content_id': session_content_id(result),
                'pool_policy': result.settings.pool_policy, 'scope': scope,
                'view': default_view(scope) if view is None else thaw(view),
@@ -261,7 +280,7 @@ class Session:
         if doc['comparison_id'] != payload['comparison_id']:
             fail(self.kind, 'comparison ID mismatch; no migration')
         if doc['content_id'] != payload['session_content_id'] or doc['pool_policy'] != payload['analysis_settings']['pool_policy']:
-            fail(self.kind, 'content binding mismatch (profiles/metadata/reference provenance)')
+            fail(self.kind, 'content binding mismatch (profiles/metadata/references/diagnostic intent/biological context)')
         scope = report_scope(payload)
         if doc['scope'] != scope and not allow_scope_change:
             fail(self.kind + '.scope', 'report scope changed; use explicit rebind_scope, never silent restore')
@@ -287,8 +306,11 @@ class Session:
             doc['notes'] = notes
         return type(self)(_seal(doc))
 
-    def add_decision(self, *, decision_id, decision, rationale, timestamp, view=None):
-        """Append an explicit user action. No timestamp or rationale is fabricated."""
+    def add_decision(self, *, decision_id, decision, rationale, timestamp, view=None,
+                     evidence_notes=DecisionNotes()):
+        """Append explicit user action; normalize optional notes, never fabricate evidence."""
+        if not isinstance(evidence_notes, DecisionNotes):
+            evidence_notes = DecisionNotes.from_dict(evidence_notes)
         doc = self.to_dict()
         view = thaw(view) if view is not None else doc['view'].copy()
         if decision == 'abstain':
@@ -297,7 +319,8 @@ class Session:
                'query_id': view['query'], 'candidate_id': view['candidate'],
                'pool_policy': doc['pool_policy'], 'depth': view['depth'],
                'inspected_output_ids': [o for o in doc['scope']['output_ids'] if o not in view['hidden']],
-               'decision': decision, 'rationale': rationale, 'timestamp': timestamp, 'view': view}
+               'decision': decision, 'rationale': rationale, 'evidence_notes': evidence_notes.to_dict(),
+               'timestamp': timestamp, 'view': view}
         doc['decisions'].append(row)
         return type(self)(_seal(doc))
 

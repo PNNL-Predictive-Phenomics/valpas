@@ -156,10 +156,20 @@ class ComparisonResult:
     diagnostic_requests: tuple = ()
     references: object = None
     query_groups: object = None
+    pair_diagnostic_plans: tuple = ()
+    biological_context: object = None
     initial_session: object = None
 
     def __post_init__(self):
         from .reference import validate_references
+        from .contracts import validate_workspace
+        object.__setattr__(self, "pair_diagnostic_plans", validate_workspace(
+            self.dataset, self.outputs, self.profiles, self.sample_metadata,
+            self.pair_diagnostic_plans, self.biological_context, self.report_settings))
+        for name in ("dataset", "input_fingerprints", "source_fingerprints", "summaries"):
+            object.__setattr__(self, name, freeze(getattr(self, name)))
+        for name in ("outputs", "protected_sources", "warnings"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
         validate_references(self.dataset, self.outputs, self.references, self.query_groups)
         object.__setattr__(self, "diagnostic_requests", validate_b1(
             self.dataset, self.outputs, self.profiles, self.sample_metadata, self.diagnostic_requests))
@@ -295,7 +305,8 @@ def _pool_size(output, pool, policy):
 
 
 def compare_results(inputs, settings=None, *, dataset=None, profiles=None,
-                    sample_metadata=None, diagnostic_requests=(), references=None, query_groups=None):
+                    sample_metadata=None, diagnostic_requests=(), references=None, query_groups=None,
+                    pair_diagnostic_plans=(), biological_context=None):
     """Compare >=2 saved outputs over all queries selected by the pool policy.
 
     A ComparisonManifest retains its dataset anchor and consumed manifest hash.
@@ -320,6 +331,8 @@ def compare_results(inputs, settings=None, *, dataset=None, profiles=None,
         diagnostic_requests = inputs.diagnostic_requests if diagnostic_requests == () else diagnostic_requests
         references = inputs.references if references is None else references
         query_groups = inputs.query_groups if query_groups is None else query_groups
+        pair_diagnostic_plans = inputs.pair_diagnostic_plans if pair_diagnostic_plans == () else pair_diagnostic_plans
+        biological_context = inputs.biological_context if biological_context is None else biological_context
         inputs = inputs.outputs
     outputs = tuple(sorted(inputs, key=lambda o: o.output_id))
     if len(outputs) < 2:
@@ -366,7 +379,8 @@ def compare_results(inputs, settings=None, *, dataset=None, profiles=None,
     summaries = _summarize(result)
     return ComparisonResult(outputs, settings, dataset, report, cid, freeze(fingerprints),
                             freeze(sources), protected, warnings, freeze(summaries), profiles, report_settings,
-                            sample_metadata, diagnostic_requests, references, query_groups)
+                            sample_metadata, diagnostic_requests, references, query_groups,
+                            pair_diagnostic_plans, biological_context)
 
 
 def _summarize(result):

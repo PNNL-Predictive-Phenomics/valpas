@@ -16,8 +16,16 @@ class ReportSettings:
     pinned_candidate_ids: tuple = ()
     max_payload_bytes: int = 50 * 1024 * 1024
     omit_metadata: bool = False
+    presentation: object = None
 
     def __post_init__(self):
+        from .contracts import PresentationRoles
+        roles = self.presentation
+        if roles is None:
+            roles = PresentationRoles()
+        elif not isinstance(roles, PresentationRoles):
+            roles = PresentationRoles.from_dict(roles)
+        object.__setattr__(self, "presentation", roles)
         if self.query_ids is not None:
             object.__setattr__(self, "query_ids", ids(self.query_ids, "report.query_ids"))
         object.__setattr__(self, "pinned_candidate_ids", ids(self.pinned_candidate_ids, "report.pinned_candidate_ids", allow_empty=True))
@@ -34,7 +42,8 @@ class ReportSettings:
 
     def to_dict(self):
         return asdict(self) | {"query_ids": None if self.query_ids is None else list(self.query_ids),
-                               "pinned_candidate_ids": list(self.pinned_candidate_ids)}
+                               "pinned_candidate_ids": list(self.pinned_candidate_ids),
+                               "presentation": self.presentation.to_dict()}
 
 
 def safe_json(value):
@@ -59,6 +68,7 @@ def build_report_payload(result, settings=None, *, include_session=True):
     settings = settings or result.report_settings or ReportSettings()
     if not isinstance(settings, ReportSettings):
         fail("report", "expected validated ReportSettings")
+    settings.presentation.validate_binding(result.outputs)
     all_queries = sorted(set().union(*(set(o.query_ids) for o in result.outputs)))
     candidates = set().union(*(set(o.candidate_ids) for o in result.outputs))
     queries = all_queries if settings.query_ids is None else sorted(settings.query_ids)
@@ -147,8 +157,23 @@ def build_report_payload(result, settings=None, *, include_session=True):
                "sample_metadata": (result.sample_metadata.to_dict()
                                    if result.sample_metadata is not None and not settings.omit_metadata else None),
                "omissions": [], "sensitive_data_warning": "Local does not mean anonymized. Canonical IDs, scores, configuration and any included sample values may be sensitive. Full bundle retains original metadata; share only the HTML if using metadata omission."}
+    payload["pair_diagnostics_status"] = "not_computed"
+    payload["pair_diagnostic_plans"] = []
+    payload["biological_context"] = None
+    if not settings.omit_metadata:
+        payload["pair_diagnostic_plans"] = [p.to_dict() for p in result.pair_diagnostic_plans
+            if p.query_id in unions and p.candidate_id in unions[p.query_id]]
+        if result.biological_context is not None:
+            context = result.biological_context.to_dict()
+            shown_candidates = set().union(*unions.values())
+            context["process_memberships"] = [r for r in context["process_memberships"]
+                                              if r["candidate_id"] in shown_candidates]
+            context["chemical_identifications"] = [r for r in context["chemical_identifications"]
+                                                   if r["feature_id"] in unions]
+            payload["biological_context"] = context
     if settings.omit_metadata:
-        payload["omissions"] = ["HTML only: output labels/provenance; dataset context/evidence text and observation IDs; configuration values/difference values; profiles including feature labels/annotations/sample IDs/values; sample metadata; attestation statements. Complete bundle is NOT redacted."]
+        payload["report_settings"]["presentation"]["selection_provenance"] = None
+        payload["omissions"] = ["HTML only: output labels/provenance; dataset context/evidence text and observation IDs; configuration values/difference values; profiles including feature labels/annotations/sample IDs/values; sample metadata; attestation statements; presentation provenance; pair diagnostic plans; biological context. Complete bundle is NOT redacted."]
         payload["dataset"] = {k: v for k, v in payload["dataset"].items() if k in ("dataset_id", "query_namespace", "candidate_namespace")}
         payload["analysis_settings"]["attestations"] = "omitted from HTML"
         for row in summaries["outputs"]:
@@ -174,9 +199,9 @@ def build_report_payload(result, settings=None, *, include_session=True):
                              if r["query_id"] in unions and r["candidate_id"] in unions[r["query_id"]]],
                 "scope": "Whole-cohort query metrics and summaries; evidence records only for embedded query/candidate unions and pins. Endpoint universes are explicit. Display filters never redefine nominations or denominators.",
             }
-    from .session import session_content_id, report_scope, default_view, Session
+    from .session import SESSION_SCHEMA_VERSION, session_content_id, report_scope, default_view, Session
     payload["session_content_id"] = session_content_id(result)
-    payload["session_contract"] = {"schema_version": 1, "scope": report_scope(payload),
+    payload["session_contract"] = {"schema_version": SESSION_SCHEMA_VERSION, "scope": report_scope(payload),
                                    "default_view": default_view(report_scope(payload))}
     payload["initial_session"] = None
     if include_session and result.initial_session is not None:

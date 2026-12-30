@@ -54,7 +54,7 @@ def environment(wheel):
             require(data == archive.read("valpas/comparison/assets/" + name), "installed asset differs: " + name)
             assets[name] = hashlib.sha256(data).hexdigest()
         modules = {}
-        for name in ("reference", "session", "figures", "production"):
+        for name in ("reference", "session", "figures", "production", "contracts"):
             installed = importlib.import_module("valpas.comparison." + name)
             path = Path(installed.__file__).resolve()
             require(path.is_relative_to(root), "B2 module outside venv")
@@ -104,9 +104,9 @@ B1_REQUEST = {"query_id": "M01", "candidate_id": "P01", "layer_id": "b1-observed
 
 
 def expected_tables(record):
-    """Independent exact v3 oracle: optional B1, reference and session extensions."""
-    require(type(record["schema_version"]) is int and record["schema_version"] == 3,
-            "expected current result schema v3")
+    """Independent exact v4 oracle: optional B1, reference and session extensions."""
+    require(type(record["schema_version"]) is int and record["schema_version"] == 4,
+            "expected current result schema v4")
     require(record["complete"] is True, "incomplete bundle")
     profiles, b1 = record["report"]["profiles"], record["b1"]
     require(type(profiles) is bool and type(b1["sample_metadata"]) is bool,
@@ -128,7 +128,7 @@ def expected_tables(record):
     if "b2_session" in record:
         session = record["b2_session"]
         require(isinstance(session, dict) and set(session) == {"schema_version"}
-                and type(session["schema_version"]) is int and session["schema_version"] == 1,
+                and type(session["schema_version"]) is int and session["schema_version"] == 2,
                 "invalid session extension")
     return (SCIENTIFIC_TABLES | (PROFILE_TABLES if profiles else set())
             | (REFERENCE_TABLES if references else set())
@@ -159,6 +159,8 @@ def bundles(work):
         restored = load_comparison_bundle(path)
         check_table_inventory(record)
         require(record["software_version"] == metadata.version("valpas"), "wrong bundle version")
+        require(record["pair_diagnostics_status"] == "not_computed" and record["pair_diagnostic_plans"] == []
+                and not record["biological_context"], "unexpected pair diagnostic or context content")
         require(restored.comparison_id == record["comparison_id"], "identity mismatch")
         identities.add(restored.comparison_id)
         is_b1 = name.startswith(("b1-", "b2-"))

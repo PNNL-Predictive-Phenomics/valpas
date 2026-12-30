@@ -225,10 +225,12 @@ class ReportCase(unittest.TestCase):
             with self.assertRaises(ComparisonValidationError): build_report_payload(fixture_result(),ReportSettings(**args))
         with self.assertRaises(ComparisonValidationError): ReportSettings.from_dict({'unknown':1})
 
-    def test_backward_compatible_a2_version_one_loader(self):
+    def test_a2_version_one_bundle_rejected_without_migration(self):
         r=fixture_result(); out=write_comparison(r,self.root/'old',tables_only=True)
-        marker=out/'comparison.json'; m=json.loads(marker.read_text()); m['schema_version']=1; del m['report']; marker.write_text(json.dumps(m))
         self.assertEqual(load_comparison_bundle(out).comparison_id,r.comparison_id)
+        marker=out/'comparison.json'; m=json.loads(marker.read_text()); m['schema_version']=1; del m['report']; marker.write_text(json.dumps(m))
+        with self.assertRaisesRegex(ComparisonValidationError,'schema version 4'):
+            load_comparison_bundle(out)
 
     def test_report_corruption_detected_even_with_refreshed_inventory(self):
         out=write_comparison(fixture_result(),self.root/'out')

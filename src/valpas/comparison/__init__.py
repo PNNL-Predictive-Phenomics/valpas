@@ -1,4 +1,6 @@
 """Offline saved-output comparison. Standard library only; no training/scoring."""
+from .contracts import (PresentationRoles, ProfileProvenance, PairDiagnosticPlan,
+                        BiologicalContext, DecisionNotes)
 from .models import (
     SCHEMA_VERSION, TIE_POLICY, ComparisonInput, ComparisonManifest,
     ComparisonSettings, ComparisonValidationError, CompatibilityReport,
@@ -24,6 +26,7 @@ from .reference import (ReferenceData, QueryGroups, load_reference_data, load_qu
 from .session import Session, Shortlist, load_session, load_shortlist, session_content_id
 
 __all__ = [
+    "PresentationRoles", "ProfileProvenance", "PairDiagnosticPlan", "BiologicalContext", "DecisionNotes",
     "export_query_figure", "export_association_result", "load_export_request",
     "Session", "Shortlist", "load_session", "load_shortlist", "session_content_id",
     "SCHEMA_VERSION", "TIE_POLICY", "ComparisonInput", "ComparisonManifest",

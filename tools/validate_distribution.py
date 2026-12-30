@@ -25,7 +25,7 @@ import traceback
 import zipfile
 
 ASSETS = ("dashboard.css", "dashboard.js", "sessions.js", "shell.html")
-MODULES = ("reference.py", "session.py", "figures.py", "production.py")
+MODULES = ("reference.py", "session.py", "figures.py", "production.py", "contracts.py")
 B2_FIXTURE_FILES = ("README.md", "manifest.json", "references.json", "query-groups.json")
 SDIST_FILES = (
     "pyproject.toml", "README.md", "LICENSE", "PKG-INFO",

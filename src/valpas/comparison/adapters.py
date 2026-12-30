@@ -202,6 +202,16 @@ def _records(d, payload, normalized=False):
         q, c = row["query_id"], row["candidate_id"]
         text(q, "data.query_id", oid)
         text(c, "data.candidate_id", oid)
+        if normalized:
+            # Normalized JSON already has typed values. Never coerce strings,
+            # blank/false reasons or nonfinite numbers into a different record.
+            try:
+                value = PairValue(row["status"], row.get("score"), row.get("rank"),
+                                  row.get("count"), row.get("reason"))
+            except ComparisonValidationError as exc:
+                fail(exc.issue.field, exc.issue.reason, oid)
+            _insert(pairs, (q, c), value, oid)
+            continue
         score = _number(row["score"], policy, "data.score", oid) if row.get("score") not in (None, "") else None
         if "score" in row and row["score"] in (None, "") and not normalized:
             _number(row["score"], policy, "data.score", oid)
@@ -259,7 +269,9 @@ def _validate_pairs(output):
     qs, cs = set(output.query_ids), set(output.candidate_ids)
     rep = d["representation"]
     for pair, value in pairs.items():
-        if not isinstance(pair, tuple) or len(pair) != 2 or pair[0] not in qs or pair[1] not in cs:
+        if (not isinstance(pair, tuple) or len(pair) != 2 or
+                any(not isinstance(part, str) for part in pair) or
+                pair[0] not in qs or pair[1] not in cs):
             fail("data", "pair outside declared axes", oid)
         if not isinstance(value, PairValue):
             fail("data", "normalized entries must be PairValue objects", oid)
@@ -363,7 +375,8 @@ def load_manifest(path):
     content, fingerprint = _read_fingerprinted(path, "manifest")
     data = _json(content, "manifest")
     keys(data, ("schema_version", "dataset", "outputs", "settings"),
-         ("profiles", "report", "sample_metadata", "diagnostic_requests", "references", "query_groups"), field="manifest")
+         ("profiles", "report", "sample_metadata", "diagnostic_requests", "references", "query_groups",
+          "pair_diagnostic_plans", "biological_context"), field="manifest")
     if type(data["schema_version"]) is not int or data["schema_version"] != 1:
         fail("schema_version", "unsupported version")
     validate_identity(data["dataset"])
@@ -389,9 +402,16 @@ def load_manifest(path):
     from .reference import load_reference_data, load_query_groups
     references = load_reference_data(data["references"], base_dir=path.parent) if "references" in data else None
     groups = load_query_groups(data["query_groups"], base_dir=path.parent) if "query_groups" in data else None
+    from .contracts import PairDiagnosticPlan, BiologicalContext
+    plans = data.get("pair_diagnostic_plans", [])
+    if not isinstance(plans, list):
+        fail("pair_diagnostic_plans", "expected explicit list")
+    plans = tuple(PairDiagnosticPlan.from_dict(r) for r in plans)
+    context = BiologicalContext.from_dict(data["biological_context"]) if "biological_context" in data else None
+    report_settings.presentation.validate_binding(outputs)
     return ComparisonManifest(freeze(data["dataset"]), outputs, settings, report,
                               freeze((fingerprint,)), profiles, report_settings, metadata, requests,
-                              references, groups)
+                              references, groups, plans, context)
 
 
 def from_association_result(result, descriptor, *, query_axis, query_ids, candidate_ids):

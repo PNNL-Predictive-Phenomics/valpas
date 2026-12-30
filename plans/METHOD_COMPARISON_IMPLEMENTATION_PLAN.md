@@ -1,10 +1,21 @@
 # Implementation plan: within-dataset method comparison
 
-**Current status — 2026-11-19: A0–A3, B1 and B2 DONE.** Integrated B2 validation passed **232 full-dependency comparison tests, zero skips; 22 packaging-harness tests; 88 installed validation commands; 10 actual direct-file Chrome cases across checkout and Git-free-sdist wheels**. Both wheels used retained isolated full-dependency environments, **not fresh dependency resolution**. B3 production metadata capture/export integration and target-scale validation remain future; **the full Release B/two-release project is not complete**. Result bundles use v3 with strict optional schema-v1 references/sessions; v1/v2/v3 reload is same-software/policy only. Input/scientific contracts remain v1; A1 input bundles are distinct. See the integrated completion record below and [final validation handoff](B2_VALIDATION_HANDOFF.md). Tested artifacts precede this docs-only finalization; no rebuild was performed or claimed.
+**Current status — 2026-11-21: step-0 foundation integrated; S1–S3 pending.** A0–B3 implementation and historical validation records remain below, including B3's bounded target-scale stop rather than a completed target-scale comparison. This is **one unreleased feature**, not separately supported releases. Current result bundles use **schema 4 only** and sessions/shortlists **schema 2 only**, with no older-result/session loading, legacy payload projection or migration. Input/manifest and profile schemas remain 1; A1 input bundles remain distinct. The [current schema/API guide](../docs/COMPARISON_SCHEMA_V1.md#step-0-integrated-evidence-workspace-foundation) documents validated presentation roles, profile provenance, explicit pair plans with not-computed status, local source-separated biological context, structured decision notes, scientific/content/scope identities and bounded metadata omission.
+
+Step 0 implements contract validation, persistence and transport, **not** the composed S1 evidence workspace, S2 omission/within-group/specificity/fidelity calculations or S3 process summaries/revised export workflow. See the [supplement's overriding scope clarification](valpas_method_comparison_user_utility_supplement.md#current-scope-clarification--step-0). Current validation is limited to the step-0 record below. All phase counts/artifact hashes and old-schema support statements below are **historical checkpoints**, not evidence for the current tree. Historic handoffs are retained unchanged.
+
+#### Step-0 validation record — 2026-12-30
+
+Run with Python 3.12.3, which has pandas/numpy/scipy but **no `torch`**; log retained at `plans/validation/step0-comparison-tests.log`.
+
+- `python3 -m unittest discover -s tests/comparison -v`: **267 tests, 0 failures, 6 errors, 3 skipped**. All six errors are in `test_b3_production.py` and are caused by the missing `torch` import (four raise `ModuleNotFoundError: No module named 'torch'` directly; the two `test_cli_exports_before_mutating_save_and_survives_legacy_failure` subtests fail to patch `valpas.io`, which cannot be imported without `torch`). These tests exercise the legacy association path, were **not run**, and are therefore unverified against the current tree. The three skips are the `test_import_isolation` legacy-export checks (`CrossExperiment`, `SingleExperiment`, `autoencoder`), skipped for the same missing dependency. Real-Chrome session/browser tests ran.
+- `python3 -m unittest discover -s tests/packaging`: **24 tests passed**. These check the validator's own logic (now result schema 4, session extension 2, `contracts.py` in the required module list); they do not build or install artifacts.
+- One stale expectation was found by this run and corrected: `test_a3_report` still expected a schema-1 bundle to load; it now asserts rejection without migration.
+- **Not run:** the full distribution gate (`tools/validate_distribution.py`: wheel/sdist build, clean-venv install, installed-browser probe), Sphinx/documentation-example validation, training and cross-attention suites, and the B3 scale benchmark. B3 distribution evidence and artifact hashes below predate step 0 and do not validate it.
 
 **Historical packaging evidence only:** the original A3 tree passed **134 full-dependency tests without skips**, **12 packaging-harness tests**, and checkout-wheel/Git-free-sdist-wheel fresh-install, outside-checkout CLI/resource/table/regeneration, real direct-file Chrome and legacy-import checks on macOS arm64 / Python 3.12.3. That resolved the original A3 packaging blocker, but **does not validate subsequently modified B1 code, browser assets, guides or fixtures**. The separate B1 evidence below validates newly built modified artifacts.
 
-**Requirements:** [development handoff](valpas_method_comparison_development.md). This plan turns that handoff into implementation increments and acceptance gates; the handoff remains the scientific specification. Both Release A and Release B are in scope. This work does not depend on completing CLI autoencoder training support.
+**Requirements:** [development handoff](valpas_method_comparison_development.md), extended by the [user-utility supplement](valpas_method_comparison_user_utility_supplement.md) under its current-scope clarification. This plan retains the original implementation increments and acceptance gates; Release A/B are historical development labels within one unreleased feature, not compatibility obligations. This work does not depend on completing CLI autoencoder training support.
 
 ## 1. Scope and invariants
 
@@ -42,7 +53,7 @@ No broad redesign of the existing confidence, result, or training systems is req
 
 ### Public contracts
 
-Use standard-library dataclasses/enums and explicit validation rather than adding a mandatory schema framework. The canonical schema is version 1. Publish a field/status reference and example manifest; reject unsupported versions, unknown substantive settings, and nested misspellings.
+Use standard-library dataclasses/enums and explicit validation rather than adding a mandatory schema framework. Input/manifest and profile schemas remain version 1; current result/session schemas are 4/2 as specified above. Publish a field/status reference and example manifest; reject unsupported versions, unknown substantive settings, and nested misspellings.
 
 Implement the handoff's proposed contracts and API names in the new [comparison package](../src/valpas/comparison/__init__.py):
 

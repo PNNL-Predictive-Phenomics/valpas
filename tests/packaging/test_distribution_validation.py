@@ -101,10 +101,10 @@ class HarnessCase(unittest.TestCase):
                     validator.extract_sdist(root / "source.tar.gz", root / "extracted")
 
     def marker(self, profiles=False, metadata=False, requests=()):
-        return {"schema_version": 3, "complete": True, "report": {"profiles": profiles},
+        return {"schema_version": 4, "complete": True, "report": {"profiles": profiles},
                 "b1": {"sample_metadata": metadata, "diagnostic_requests": list(requests)}}
 
-    def test_v3_exact_independently_optional_table_inventory(self):
+    def test_v4_exact_independently_optional_table_inventory(self):
         scientific = {"outputs", "configuration_differences", "coverage", "exclusions", "candidate_ranks",
                       "agreement", "run_recurrence", "agreement_summary", "query_summary", "dataset_summary"}
         profiles = {"profile_values", "feature_coverage"}
@@ -134,11 +134,11 @@ class HarnessCase(unittest.TestCase):
                                 smoke.check_table_inventory(marker)
                             marker[key] = original
 
-    def test_v3_schema_and_presence_flags_are_strict(self):
-        for version in (1, 2, 4, True, "3", 3.0):
+    def test_v4_schema_and_presence_flags_are_strict(self):
+        for version in (1, 2, 3, 5, True, "4", 4.0):
             marker = self.marker()
             marker["schema_version"] = version
-            with self.subTest(version=version), self.assertRaisesRegex(AssertionError, "v3"):
+            with self.subTest(version=version), self.assertRaisesRegex(AssertionError, "v4"):
                 smoke.expected_tables(marker)
         for marker in (self.marker(profiles=1), self.marker(metadata="yes"),
                        self.marker(requests=[{"group_field": None}]),
@@ -168,7 +168,7 @@ class HarnessCase(unittest.TestCase):
                         base = smoke.expected_tables(marker)
                         marker["b2_references"] = {"schema_version": 1, "query_groups": groups, "provenance_hash": "a" * 64}
                         if session:
-                            marker["b2_session"] = {"schema_version": 1}
+                            marker["b2_session"] = {"schema_version": 2}
                         expected = base | references | ({"query_groups"} if groups else set())
                         self.assertEqual(smoke.expected_tables(marker), expected)
                         marker.update(tables=dict.fromkeys(expected), table_schema=dict.fromkeys(expected))
@@ -183,7 +183,7 @@ class HarnessCase(unittest.TestCase):
         marker = self.marker(True, True, [smoke.B1_REQUEST])
         marker["b2_references"] = {"schema_version": 1, "query_groups": True, "provenance_hash": "a" * 64}
         self.assertEqual(len(smoke.expected_tables(marker)), 20)
-        marker["b2_session"] = {"schema_version": 1}
+        marker["b2_session"] = {"schema_version": 2}
         self.assertEqual(len(smoke.expected_tables(marker)), 20)  # session is a document, not a scientific table
 
     def test_b2_extension_shape_flags_and_digests_strict(self):
@@ -194,7 +194,7 @@ class HarnessCase(unittest.TestCase):
             marker["b2_references"] = extension
             with self.subTest(extension=extension), self.assertRaises(AssertionError):
                 smoke.expected_tables(marker)
-        for extension in (None, {}, {"schema_version": True}, {"schema_version": 2}, {"schema_version": 1, "unknown": 0}):
+        for extension in (None, {}, {"schema_version": True}, {"schema_version": 1}, {"schema_version": 2, "unknown": 0}):
             marker = self.marker()
             marker["b2_session"] = extension
             with self.subTest(extension=extension), self.assertRaises(AssertionError):

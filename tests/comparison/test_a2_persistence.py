@@ -56,6 +56,11 @@ class PersistenceCase(unittest.TestCase):
         self.assertEqual(result.source_fingerprints, loaded.source_fingerprints)
         m = self.marker(path)
         self.assertTrue(m['complete'])
+        self.assertEqual(m['schema_version'], 4)
+        self.assertEqual(m['pair_diagnostic_plans'], [])
+        self.assertEqual(m['pair_diagnostics_status'], 'not_computed')
+        self.assertFalse(m['biological_context'])
+        self.assertNotIn('biological_context.json', m['inventory'])
         self.assertEqual(m['scope']['analysis'], 'all_declared_queries_under_pool_policy')
         self.assertFalse(m['scope']['html'])
         self.assertEqual(set(m['inventory']) | {'comparison.json'}, {p.name for p in path.iterdir()})
@@ -336,6 +341,159 @@ class PersistenceCase(unittest.TestCase):
         with self.assertRaises(ComparisonValidationError):
             write_comparison(result, path, overwrite=True)
         self.assertEqual(before, (path / 'comparison.json').read_bytes())
+
+
+    def workspace_result(self):
+        from test_b1_persistence import b1_result
+        from valpas.comparison.contracts import BiologicalContext, PairDiagnosticPlan
+        base = b1_result([])
+        plan = PairDiagnosticPlan(request_id='explicit-plan', query_id='M01', candidate_id='P01',
+                                  output_id=base.outputs[0].output_id, layer_id='measured',
+                                  selection_scope='explicit_export', selection_provenance='User intent',
+                                  omission_mode='whole_group', group_field='condition', group_role='condition',
+                                  within_group=True)
+        context = BiologicalContext(
+            sources=({'source_id': 'local', 'label': 'Local annotations', 'version': '1',
+                      'provenance': 'Supplied declaration'},),
+            process_memberships=({'source_id': 'local', 'namespace': thaw(base.dataset['candidate_namespace']),
+                                  'candidate_id': 'P01', 'process_id': 'process-1', 'process_label': 'Process',
+                                  'evidence_kind': 'pathway_membership', 'mapping_status': 'direct'},),
+            chemical_identifications=({'record_id': 'chemical-1', 'source_id': 'local',
+                                       'namespace': thaw(base.dataset['query_namespace']), 'feature_id': 'M01',
+                                       'proposed_ids': ['compound-1'], 'mapping_relationship': 'ambiguous',
+                                       'spectral_evidence': None, 'standard_evidence': None,
+                                       'retention_time_evidence': None},))
+        return replace(base, pair_diagnostic_plans=(plan,), biological_context=context)
+
+    def test_workspace_roundtrip_roles_content_binding_and_no_plan_execution(self):
+        from valpas.comparison import ReportSettings, session_content_id
+        from valpas.comparison.contracts import PresentationRoles
+        from valpas.comparison import diagnostics
+        result = self.workspace_result()
+        settings = ReportSettings(presentation=PresentationRoles(
+            baseline_output_id=result.outputs[0].output_id,
+            exploratory_output_ids=(result.outputs[1].output_id,), selection_provenance='Chosen roles'))
+        baseline = replace(result, pair_diagnostic_plans=(), biological_context=None)
+        self.assert_tables_equal(baseline, result)
+        self.assertNotEqual(session_content_id(baseline), session_content_id(result))
+        for tables_only in (False, True):
+            with self.subTest(tables_only=tables_only), \
+                 patch.object(diagnostics, 'covariance_diagnostic', side_effect=AssertionError('plan executed')), \
+                 patch.object(diagnostics, 'group_summary', side_effect=AssertionError('plan executed')):
+                out = write_comparison(result, self.root / str(tables_only), tables_only=tables_only,
+                                       report_settings=settings)
+                marker = self.marker(out)
+                self.assertEqual(marker['pair_diagnostic_plans'], [p.to_dict() for p in result.pair_diagnostic_plans])
+                self.assertEqual(marker['pair_diagnostics_status'], 'not_computed')
+                self.assertTrue(marker['biological_context'])
+                self.assertEqual(marker['session_content_id'], session_content_id(result))
+                self.assertEqual(json.loads((out / 'biological_context.json').read_text()), result.biological_context.to_dict())
+                self.assertEqual(set(marker['inventory']) | {'comparison.json'}, {p.name for p in out.iterdir()})
+                self.assertNotIn('diagnostics', marker['tables'])
+                self.assertNotIn('group_summaries', marker['tables'])
+                loaded = load_comparison_bundle(out)
+                self.assert_tables_equal(result, loaded)
+                self.assertEqual(loaded.pair_diagnostic_plans, result.pair_diagnostic_plans)
+                self.assertIsInstance(loaded.pair_diagnostic_plans, tuple)
+                self.assertEqual(loaded.biological_context, result.biological_context)
+                self.assertEqual(loaded.report_settings, settings)
+                moved = self.root / ('moved-' + str(tables_only))
+                out.rename(moved)
+                loaded = load_comparison_bundle(moved)
+                again = write_comparison(loaded, self.root / ('again-' + str(tables_only)), tables_only=tables_only)
+                self.assertEqual(session_content_id(load_comparison_bundle(again)), marker['session_content_id'])
+                if not tables_only:
+                    self.assertEqual((moved / 'report_payload.json').read_bytes(), (again / 'report_payload.json').read_bytes())
+
+    def test_current_only_schema_and_required_workspace_fields(self):
+        mutations = [lambda m, version=v: m.update(schema_version=version) for v in (1, 2, 3, True, '4', 5)]
+        mutations += [lambda m, key=k: m.pop(key) for k in (
+            'session_content_id', 'pair_diagnostic_plans', 'pair_diagnostics_status', 'biological_context', 'report', 'b1')]
+        mutations += [lambda m: m.update(pair_diagnostics_status='computed'),
+                      lambda m: m.update(biological_context=1),
+                      lambda m: m.update(pair_diagnostic_plans=None),
+                      lambda m: m['pair_diagnostic_plans'][0].pop('computation_policy'),
+                      lambda m: m['pair_diagnostic_plans'][0].update(output_id='unknown'),
+                      lambda m: m['pair_diagnostic_plans'].append(m['pair_diagnostic_plans'][0]),
+                      lambda m: m.update(session_content_id='wrong'),
+                      lambda m: m.update(supplement={})]
+        for i, mutate in enumerate(mutations):
+            with self.subTest(i=i):
+                out = write_comparison(self.workspace_result(), self.root / str(i), tables_only=True)
+                self.edit_marker(out, mutate)
+                with self.assertRaises(ComparisonValidationError):
+                    load_comparison_bundle(out)
+
+    def test_descriptive_plan_and_context_tamper_rejected_without_html_or_session(self):
+        result = self.workspace_result()
+        for i, mutate in enumerate((
+                lambda m: m['pair_diagnostic_plans'][0].update(selection_provenance='Changed intent'),
+                lambda m: m.update(pair_diagnostic_plans=[]))):
+            out = write_comparison(result, self.root / str(i), tables_only=True)
+            self.edit_marker(out, mutate)
+            with self.assertRaisesRegex(ComparisonValidationError, 'content binding'):
+                load_comparison_bundle(out)
+        out = write_comparison(result, self.root / 'context', tables_only=True)
+        file = out / 'biological_context.json'
+        context = json.loads(file.read_text())
+        context['sources'][0]['label'] = 'Changed descriptive label'
+        file.write_text(json.dumps(context))
+        with self.assertRaisesRegex(ComparisonValidationError, 'checksum'):
+            load_comparison_bundle(out)
+        self.refresh_inventory(out, file.name)
+        with self.assertRaisesRegex(ComparisonValidationError, 'content binding'):
+            load_comparison_bundle(out)
+
+    def test_context_inventory_presence_normalization_and_binding(self):
+        from valpas.comparison.contracts import BiologicalContext
+        result = self.workspace_result()
+        empty = replace(result, biological_context=BiologicalContext())
+        out = write_comparison(empty, self.root / 'empty', tables_only=True)
+        self.assertTrue(self.marker(out)['biological_context'])
+        self.assertEqual(load_comparison_bundle(out).biological_context, BiologicalContext())
+        for name in ('missing', 'foreign', 'flag', 'symlink', 'defaults', 'binding'):
+            out = write_comparison(result, self.root / name, tables_only=True)
+            file = out / 'biological_context.json'
+            if name == 'missing':
+                file.unlink()
+            elif name == 'foreign':
+                (out / 'supplement.json').write_text('{}')
+            elif name == 'flag':
+                self.edit_marker(out, lambda m: m.update(biological_context=False))
+            elif name == 'symlink':
+                target = self.root / 'external-context'
+                file.rename(target)
+                file.symlink_to(target)
+            else:
+                context = json.loads(file.read_text())
+                if name == 'defaults':
+                    context.pop('chemical_identifications')
+                else:
+                    context['process_memberships'][0]['candidate_id'] = 'unknown'
+                file.write_text(json.dumps(context))
+                self.refresh_inventory(out, file.name)
+            with self.subTest(name=name), self.assertRaises(ComparisonValidationError):
+                load_comparison_bundle(out)
+
+    def test_presentation_binding_checked_on_tables_only_write_and_reload(self):
+        from valpas.comparison import ReportSettings
+        from valpas.comparison.contracts import PresentationRoles
+        result = simple_result()
+        settings = ReportSettings(presentation=PresentationRoles(baseline_output_id='unknown'))
+        out = self.root / 'invalid'
+        with self.assertRaisesRegex(ComparisonValidationError, 'unknown output ID'):
+            write_comparison(result, out, tables_only=True, report_settings=settings)
+        self.assertFalse(out.exists())
+        self.assertFalse(list(self.root.glob('.*partial-*')))
+        for role, value in (('baseline_output_id', 'unknown'), ('exploratory_output_ids', ['unknown'])):
+            out = write_comparison(result, self.root / role, tables_only=True)
+            self.edit_marker(out, lambda m: m['report']['settings']['presentation'].update({role: value}))
+            before = {p.name: p.read_bytes() for p in out.iterdir()}
+            with self.assertRaisesRegex(ComparisonValidationError, 'unknown output ID'):
+                load_comparison_bundle(out)
+            with self.assertRaisesRegex(ComparisonValidationError, 'unknown output ID'):
+                write_comparison(result, out, tables_only=True, overwrite=True)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in out.iterdir()})
 
 
 if __name__ == '__main__':

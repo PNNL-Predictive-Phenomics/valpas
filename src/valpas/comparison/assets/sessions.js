@@ -15,6 +15,31 @@
     const integer=v=>assert(Number.isSafeInteger(v)&&v>=1,'Expected positive safe integer');
     const bool=v=>assert(typeof v==='boolean','Expected boolean');
     const string=v=>assert(typeof v==='string','Expected text');
+    const text=v=>{string(v);assert(v.length>0,'Expected nonempty exact text');};
+    const optionalText=v=>{if(v!==null)text(v);};
+    const emptyNotes=()=>({hypothesis:null,limiting_evidence:null,alternative_explanation:null,proposed_follow_up:null});
+    function evidenceNotes(v) {
+      keys(v,'hypothesis limiting_evidence alternative_explanation proposed_follow_up');
+      Object.values(v).forEach(optionalText);
+    }
+    function validateScope(s) {
+      keys(s,'query_ids candidates max_depth report_pins omit_metadata output_ids layer_ids metadata_fields reference_endpoint_ids presentation');
+      const ids=(v,empty=true)=>{assert(Array.isArray(v),'Expected ID list');v.forEach(text);list(v,v,empty);};
+      for(const name of ['query_ids','report_pins','output_ids','layer_ids','reference_endpoint_ids'])ids(s[name],!['query_ids','output_ids'].includes(name));
+      integer(s.max_depth);bool(s.omit_metadata);
+      assert(Array.isArray(s.candidates),'Expected candidate scope list');
+      s.candidates.forEach(r=>{keys(r,'query_id candidate_ids');ids(r.candidate_ids);});
+      assert(canonical(s.candidates.map(r=>r.query_id))===canonical(s.query_ids),'Expected candidate scope for every query in order');
+      list(s.report_pins,[...new Set(s.candidates.flatMap(r=>r.candidate_ids))]);
+      assert(s.metadata_fields!==null&&typeof s.metadata_fields==='object'&&!Array.isArray(s.metadata_fields),'Expected metadata field map');
+      Object.entries(s.metadata_fields).forEach(([f,k])=>{text(f);member(k,['categorical','continuous']);});
+      const p=s.presentation;
+      keys(p,'baseline_output_id exploratory_output_ids selection_provenance');
+      member(p.baseline_output_id,s.output_ids,true);list(p.exploratory_output_ids,s.output_ids);optionalText(p.selection_provenance);
+      assert(!p.exploratory_output_ids.includes(p.baseline_output_id),'Baseline and exploratory roles must be disjoint');
+      assert(!s.omit_metadata||(!s.layer_ids.length&&!Object.keys(s.metadata_fields).length&&!s.reference_endpoint_ids.length&&p.selection_provenance===null),'Omitted metadata cannot be restored');
+    }
+    validateScope(scope);
     function view(v) {
       keys(v,'depth query candidate pair search candidateSearch hidden pins referenceEndpoint evidenceFilter selectedLayer layers queryOrder candidateOrder');
       integer(v.depth);assert(v.depth<=scope.max_depth,'Depth outside embedded scope');
@@ -40,14 +65,16 @@
     }
     async function validate(doc,kind) {
       keys(doc,'schema_version kind comparison_id content_id pool_policy scope view notes decisions integrity_sha256');
-      assert(doc.schema_version===1&&doc.kind===kind,'Unsupported schema/kind; no migration');
+      assert(doc.schema_version===2&&doc.kind===kind,'Unsupported schema/kind; no migration');
       assert(doc.comparison_id===data.comparison_id,'Comparison ID mismatch');
-      assert(doc.content_id===data.session_content_id&&doc.pool_policy===data.analysis_settings.pool_policy,'Content binding mismatch (profiles/metadata/references)');
+      assert(doc.content_id===data.session_content_id&&doc.pool_policy===data.analysis_settings.pool_policy,'Content binding mismatch (profiles/metadata/references/diagnostic intent/biological context)');
+      validateScope(doc.scope);
       assert(canonical(doc.scope)===canonical(scope),'Report scope changed or unknown fields: re-export or explicitly rebind scope in Python');
       view(doc.view);string(doc.notes);assert(Array.isArray(doc.decisions),'Expected decision list');
       const seen=new Set();
       doc.decisions.forEach(d=>{
-        keys(d,'decision_id comparison_id query_id candidate_id pool_policy depth inspected_output_ids decision rationale timestamp view');
+        keys(d,'decision_id comparison_id query_id candidate_id pool_policy depth inspected_output_ids decision rationale evidence_notes timestamp view');
+        evidenceNotes(d.evidence_notes);
         string(d.decision_id);assert(d.decision_id.length>0&&!seen.has(d.decision_id),'Duplicate/empty decision ID');seen.add(d.decision_id);
         view(d.view);member(d.query_id,scope.query_ids);integer(d.depth);
         assert(d.comparison_id===doc.comparison_id&&d.pool_policy===doc.pool_policy&&d.query_id===d.view.query&&d.depth===d.view.depth,'Decision context mismatch');
@@ -64,14 +91,17 @@
       return clone(doc);
     }
     async function makeDocument(kind,v,notes,decisions) {
-      const doc={schema_version:1,kind,comparison_id:data.comparison_id,content_id:data.session_content_id,pool_policy:data.analysis_settings.pool_policy,scope:clone(scope),view:clone(v),notes,decisions:clone(decisions)};
+      // Creation API only: the existing decision UI supplies no structured notes.
+      // Serialized imports go directly through validate and never receive defaults.
+      const rows=clone(decisions).map(d=>Object.hasOwn(d,'evidence_notes')?d:{...d,evidence_notes:emptyNotes()});
+      const doc={schema_version:2,kind,comparison_id:data.comparison_id,content_id:data.session_content_id,pool_policy:data.analysis_settings.pool_policy,scope:clone(scope),view:clone(v),notes,decisions:rows};
       doc.integrity_sha256=await hash(doc);return validate(doc,kind);
     }
     function download(name,content,type) {
       const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
     }
     function csv(doc) {
-      const columns=['decision_id','comparison_id','query_id','candidate_id','pool_policy','depth','inspected_output_ids','decision','rationale','timestamp','view'];
+      const columns=['decision_id','comparison_id','query_id','candidate_id','pool_policy','depth','inspected_output_ids','decision','rationale','evidence_notes','timestamp','view'];
       const quote=s=>'"'+s.replace(/"/g,'""')+'"';
       return columns.join(',')+'\r\n'+doc.decisions.map(d=>columns.map(k=>quote("'"+(typeof d[k]==='string'?d[k]:canonical(d[k])))).join(',')).join('\r\n')+'\r\n';
     }

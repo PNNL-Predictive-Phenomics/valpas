@@ -31,7 +31,9 @@ class ProfileData:
             layer = thaw(original)
             keys(layer, ("layer_id", "dataset", "orientation", "observation_ids", "units",
                          "transform", "provenance", "raw_unimputed", "mask_source",
-                         "subset_extra_observations", "algorithm_layers", "features"), field="profiles.layer")
+                         "subset_extra_observations", "algorithm_layers", "features"), ("measurement_provenance",), field="profiles.layer")
+            from .contracts import ProfileProvenance
+            layer["measurement_provenance"] = ProfileProvenance.from_dict(layer.get("measurement_provenance", {})).to_dict()
             for name in ("layer_id", "units", "transform", "provenance"):
                 text(layer[name], "profiles." + name)
             if layer["layer_id"] in seen:
@@ -44,6 +46,7 @@ class ProfileData:
             for name in ("raw_unimputed", "subset_extra_observations"):
                 if type(layer[name]) is not bool:
                     fail("profiles." + name, "expected boolean")
+            ProfileProvenance.from_dict(layer["measurement_provenance"]).validate_layer(layer)
             mode = layer["mask_source"]
             if mode not in ("explicit_original", "raw_finite", "unavailable"):
                 fail("profiles.mask_source", "expected explicit_original, raw_finite or unavailable")
@@ -98,6 +101,8 @@ class ProfileData:
     def validate_binding(self, dataset, outputs):
         from .compatibility import _equal
         for layer in self.layers:
+            from .contracts import ProfileProvenance
+            ProfileProvenance.from_dict(layer["measurement_provenance"]).validate_binding(layer, outputs)
             for field, value in dataset.items():
                 other = layer["dataset"][field]
                 if value is None or other is None or not _equal(field, value, other):

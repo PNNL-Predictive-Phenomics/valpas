@@ -1,4 +1,4 @@
-"""B1 API, requested-only exports, durability, and genuine legacy-shape migration."""
+"""B1 API, requested-only exports, durability, and legacy-schema rejection."""
 import csv
 from dataclasses import FrozenInstanceError, asdict, replace
 import gzip
@@ -340,12 +340,12 @@ class B1PersistenceCase(unittest.TestCase):
             write_comparison(result, out, overwrite=True)
         self.assertEqual((out / "sample_metadata.json").read_bytes(), before)
 
-    def test_v3_inventory_normalized_scope_and_descriptive_schemas(self):
+    def test_current_inventory_normalized_scope_and_descriptive_schemas(self):
         result = b1_result()
         for tables_only in (False, True):
             out = write_comparison(result, self.root / str(tables_only), tables_only=tables_only)
             marker = self.marker(out)
-            self.assertEqual(marker["schema_version"], 3)
+            self.assertEqual(marker["schema_version"], 4)
             self.assertEqual(marker["b1"], {"sample_metadata": True, "diagnostic_requests": [request().to_dict()]})
             self.assertEqual(set(marker["inventory"]) | {"comparison.json"}, {p.name for p in out.iterdir()})
             for table in ("sample_metadata", "diagnostics", "group_summaries"):
@@ -401,7 +401,7 @@ class B1PersistenceCase(unittest.TestCase):
         with self.assertRaisesRegex(ComparisonValidationError, "checksum"):
             load_comparison_bundle(out)
         self.refresh(out, file.name)
-        with self.assertRaisesRegex(ComparisonValidationError, "table differs"):
+        with self.assertRaisesRegex(ComparisonValidationError, "content binding"):
             load_comparison_bundle(out)
         for table in ("diagnostics", "group_summaries"):
             out = write_comparison(b1_result(), self.root / table, tables_only=True)
@@ -416,7 +416,7 @@ class B1PersistenceCase(unittest.TestCase):
             with self.assertRaisesRegex(ComparisonValidationError, "table differs"):
                 load_comparison_bundle(out)
 
-    def test_true_v1_v2_migrations_without_b1_keys_and_new_asset_regeneration(self):
+    def test_true_v1_v2_bundles_rejected_without_migration_or_overwrite(self):
         cases = [(1, False, False, False), (2, False, False, False), (2, True, True, False),
                  (2, False, True, False), (2, True, True, True)]
         for i, (version, profiles, html, private) in enumerate(cases):
@@ -424,19 +424,15 @@ class B1PersistenceCase(unittest.TestCase):
             out = legacy_bundle(result, self.root / str(i), version, html=html, omit_metadata=private)
             self.assertNotIn("b1", self.marker(out))
             self.assertFalse((out / "sample_metadata.json").exists())
-            loaded = load_comparison_bundle(out)
-            self.assert_tables(result, loaded)
-            self.assertIsNone(loaded.sample_metadata)
-            self.assertEqual(loaded.diagnostic_requests, ())
-            again = write_comparison(loaded, self.root / (str(i) + "-v3"))
-            self.assertEqual(self.marker(again)["schema_version"], 3)
-            self.assert_tables(result, load_comparison_bundle(again))
-            if html:
-                self.assertNotEqual((out / "report.html").read_bytes(), (again / "report.html").read_bytes())
-                self.assertIn("sample_metadata", json.loads((again / "report_payload.json").read_text()))
+            before = {p.name: p.read_bytes() for p in out.iterdir()}
+            with self.assertRaisesRegex(ComparisonValidationError, "no migrations"):
+                load_comparison_bundle(out)
+            with self.assertRaisesRegex(ComparisonValidationError, "no migrations"):
+                write_comparison(result, out, overwrite=True)
+            self.assertEqual(before, {p.name: p.read_bytes() for p in out.iterdir()})
 
-    def test_legacy_payload_at_original_budget_loads_without_new_byte_requirement(self):
-        out = legacy_bundle(fixture_result(), self.root / "budget", 2, html=True)
+    def test_current_payload_at_exact_budget_roundtrips(self):
+        out = write_comparison(fixture_result(), self.root / "budget")
         file = out / "report_payload.json"
         payload = json.loads(file.read_text())
         # Find the fixed point: the budget itself contributes its digits to size.
@@ -457,18 +453,20 @@ class B1PersistenceCase(unittest.TestCase):
             marker["report"]["payload"] = {"payload_bytes": size, "payload_sha256": hashlib.sha256(raw.encode()).hexdigest()}
         self.edit_marker(out, update)
         loaded = load_comparison_bundle(out)
+        again = write_comparison(loaded, self.root / "same-budget")
+        self.assert_tables(loaded, load_comparison_bundle(again))
         with self.assertRaisesRegex(ComparisonValidationError, "before HTML wrapping"):
-            write_comparison(loaded, self.root / "needs-larger-budget")
-        write_comparison(loaded, self.root / "new-budget", report_settings=ReportSettings(max_interactive_depth=2))
+            write_comparison(loaded, self.root / "too-small", report_settings=replace(
+                loaded.report_settings, max_payload_bytes=size - 1))
 
-    def test_legacy_checksum_payload_science_and_schema_remain_checked(self):
+    def test_current_checksum_payload_science_and_schema_remain_checked(self):
         for i, name in enumerate(("report.html", "report_payload.json", "agreement.csv")):
-            out = legacy_bundle(profiled_result(), self.root / str(i), 2, html=True)
+            out = write_comparison(profiled_result(), self.root / str(i))
             with (out / name).open("a") as handle:
                 handle.write("corruption")
             with self.assertRaisesRegex(ComparisonValidationError, "checksum"):
                 load_comparison_bundle(out)
-        out = legacy_bundle(profiled_result(), self.root / "parity", 2, html=True)
+        out = write_comparison(profiled_result(), self.root / "parity")
         file = out / "report_payload.json"
         payload = json.loads(file.read_text()); payload["agreement"][0]["shared_count"] = 999
         old = file.read_text(); raw = safe_json(payload); file.write_text(raw)
@@ -479,9 +477,9 @@ class B1PersistenceCase(unittest.TestCase):
                                                                   "payload_sha256": hashlib.sha256(raw.encode()).hexdigest()}))
         with self.assertRaisesRegex(ComparisonValidationError, "report differs"):
             load_comparison_bundle(out)
-        for version in (1, 2):
+        for tables_only in (False, True):
             for kind in ("schema", "table", "software"):
-                out = legacy_bundle(fixture_result(), self.root / f"{version}-{kind}", version)
+                out = write_comparison(fixture_result(), self.root / f"{tables_only}-{kind}", tables_only=tables_only)
                 if kind == "schema":
                     self.edit_marker(out, lambda m: m["table_schema"]["agreement"].update(columns=["wrong"]))
                 elif kind == "software":
@@ -490,7 +488,7 @@ class B1PersistenceCase(unittest.TestCase):
                     with (out / "agreement.csv").open("a") as handle:
                         handle.write("corruption\n")
                     self.refresh(out, "agreement.csv")
-                with self.subTest(version=version, kind=kind), self.assertRaises(ComparisonValidationError):
+                with self.subTest(tables_only=tables_only, kind=kind), self.assertRaises(ComparisonValidationError):
                     load_comparison_bundle(out)
 
     def test_cli_manifest_b1_configuration_and_source_free_regeneration(self):

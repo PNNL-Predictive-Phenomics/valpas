@@ -45,7 +45,7 @@ class ReferencePersistenceCase(unittest.TestCase):
         result=fixture_result('group')
         out=write_comparison(result,self.root/'out')
         m=self.marker(out)
-        self.assertEqual(m['schema_version'],3)
+        self.assertEqual(m['schema_version'],4)
         self.assertEqual(m['b2_references'],{'schema_version':1,'query_groups':True,'provenance_hash':result.reference_provenance_hash})
         self.assertEqual(set(m['tables']),set(TABLE_COLUMNS)|{'reference_endpoints','reference_evidence','reference_recovery','reference_summary','query_groups'})
         self.assertEqual(json.loads((out/'references.json').read_text()),result.references.to_dict())
@@ -155,18 +155,16 @@ class ReferencePersistenceCase(unittest.TestCase):
         self.assertIn(secret,(omitted_out/'references.json').read_text())
         self.assert_tables(r,load_comparison_bundle(omitted_out))
 
-    def test_same_version_v1_v2_v3_legacy_html_and_tables(self):
-        for version in [1,2]:
+    def test_legacy_schemas_rejected_with_or_without_reference_extension(self):
+        for version in (1, 2):
             out=legacy_bundle(baseline_result(),self.root/str(version),version,html=version==2)
-            loaded=load_comparison_bundle(out);self.assertIsNone(loaded.references)
-            write_comparison(loaded,self.root/(str(version)+'-again'))
-        out=write_comparison(baseline_result(),self.root/'v3')
-        # Old v3 assets may differ, but inventory + payload/science parity must hold.
-        p=out/'report.html';p.write_text(p.read_text().replace('6 · Source-specific reference evidence','Historical reference-free report'))
-        self.refresh(out,p.name)
-        loaded=load_comparison_bundle(out);self.assertIsNone(loaded.references)
-        self.edit(out,lambda m:m.update(software_version='other-version'))
-        with self.assertRaises(ComparisonValidationError):load_comparison_bundle(out)
+            with self.assertRaisesRegex(ComparisonValidationError,'no migrations'):
+                load_comparison_bundle(out)
+        for references in (False, True):
+            out=write_comparison(fixture_result() if references else baseline_result(),self.root/str(references))
+            self.edit(out,lambda m:m.update(schema_version=3))
+            with self.assertRaisesRegex(ComparisonValidationError,'no migrations'):
+                load_comparison_bundle(out)
 
     def test_cli_reference_manifest_and_deleted_source_bundle(self):
         source=self.root/'source';shutil.copytree(FIXTURE,source)

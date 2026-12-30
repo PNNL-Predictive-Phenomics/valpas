@@ -112,7 +112,7 @@ class SessionCase(unittest.TestCase):
             again=write_comparison(loaded,root/'again')
             self.assertEqual((out/'report.html').read_bytes(),(again/'report.html').read_bytes())
             self.assertEqual(loaded.comparison_id,r.comparison_id)
-            m=json.loads((out/'comparison.json').read_text());self.assertEqual(m['b2_session'],{'schema_version':1})
+            m=json.loads((out/'comparison.json').read_text());self.assertEqual(m['b2_session'],{'schema_version':2})
             baseline=render_report(r,settings)[2]['payload_bytes']
             with self.assertRaisesRegex(ComparisonValidationError,'before HTML wrapping'):
                 write_comparison(r,root/'large',report_settings=replace(settings,max_payload_bytes=baseline),initial_session=s)
@@ -126,7 +126,42 @@ class SessionCase(unittest.TestCase):
             m['inventory'][p.name]=digest_record(p);(out/'comparison.json').write_text(json.dumps(m))
             with self.assertRaisesRegex(ComparisonValidationError,'checksum'):load_comparison_bundle(out)
 
-    def test_old_reference_assets_and_payload_without_session_keys(self):
+    def test_workspace_initial_session_roundtrip_and_current_extension_only(self):
+        from valpas.comparison.contracts import BiologicalContext, PairDiagnosticPlan, PresentationRoles
+        r=b1_result([])
+        plan=PairDiagnosticPlan(request_id='intent',query_id='M01',candidate_id='P01',
+                                output_id=r.outputs[0].output_id,layer_id='measured',selection_scope='inspected')
+        context=BiologicalContext(sources=({'source_id':'local','label':'Local','version':None,'provenance':None},))
+        r=replace(r,pair_diagnostic_plans=(plan,),biological_context=context)
+        settings=ReportSettings(presentation=PresentationRoles(baseline_output_id=r.outputs[0].output_id))
+        s=chosen(r,settings).add_decision(decision_id='1',decision='investigate',rationale='Inspect evidence',
+                                        timestamp='2026-11-19T00:00:00Z',evidence_notes={'hypothesis':'User hypothesis'})
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for tables_only in (False,True):
+                out=write_comparison(r,root/str(tables_only),tables_only=tables_only,report_settings=settings,initial_session=s)
+                loaded=load_comparison_bundle(out)
+                self.assertEqual(loaded.initial_session,s)
+                self.assertEqual(loaded.pair_diagnostic_plans,(plan,))
+                self.assertEqual(loaded.biological_context,context)
+                self.assertEqual(loaded.report_settings,settings)
+                marker=json.loads((out/'comparison.json').read_text())
+                self.assertEqual(marker['session_content_id'],s.to_dict()['content_id'])
+                for version in (1,3,True,'2'):
+                    marker['b2_session']['schema_version']=version
+                    (out/'comparison.json').write_text(json.dumps(marker))
+                    with self.subTest(version=version),self.assertRaisesRegex(ComparisonValidationError,'session extension'):
+                        load_comparison_bundle(out)
+                marker['b2_session']['schema_version']=2
+                (out/'comparison.json').write_text(json.dumps(marker))
+                doc=s.to_dict();doc['schema_version']=1
+                file=out/'initial_session.json';file.write_text(json.dumps(seal(doc)))
+                marker['inventory'][file.name]=digest_record(file)
+                (out/'comparison.json').write_text(json.dumps(marker))
+                with self.assertRaisesRegex(ComparisonValidationError,'no migration'):
+                    load_comparison_bundle(out)
+
+    def test_current_payload_missing_session_keys_rejected_even_after_rehash(self):
         with tempfile.TemporaryDirectory() as tmp:
             r=reference_result();out=write_comparison(r,Path(tmp)/'old')
             p=out/'report_payload.json';old=p.read_text();d=json.loads(old)
@@ -137,7 +172,8 @@ class SessionCase(unittest.TestCase):
             for file in (p,h):m['inventory'][file.name]=digest_record(file)
             m['report']['payload']={'payload_bytes':len(raw.encode()),'payload_sha256':hashlib.sha256(raw.encode()).hexdigest()}
             (out/'comparison.json').write_text(json.dumps(m))
-            self.assertEqual(load_comparison_bundle(out).reference_provenance_hash,r.reference_provenance_hash)
+            with self.assertRaisesRegex(ComparisonValidationError,'report differs'):
+                load_comparison_bundle(out)
 
     def test_canonical_ids_formula_safe_csv_and_duplicate_json_keys(self):
         from test_a1_contracts import descriptor

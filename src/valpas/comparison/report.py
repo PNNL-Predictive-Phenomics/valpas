@@ -31,6 +31,8 @@ from .browser import ReportSettings, render_report, safe_json
 
 from .diagnostics import SampleMetadata, DiagnosticRequest
 from .reference import ReferenceData, QueryGroups, reference_columns
+from .contracts import PairDiagnosticPlan, BiologicalContext
+from .session import session_content_id
 
 
 B1_SCHEMA = {
@@ -130,6 +132,7 @@ def _write_tables(result, directory):
 
 def _write_payload(result, staging, tables_only=False, report_settings=None):
     settings = report_settings or result.report_settings or ReportSettings()
+    settings.presentation.validate_binding(result.outputs)
     report = {"settings": settings.to_dict(), "profiles": result.profiles is not None, "payload": None}
     if not tables_only:
         html, payload, record = render_report(result, settings)
@@ -144,6 +147,8 @@ def _write_payload(result, staging, tables_only=False, report_settings=None):
         _write_json(staging / "references.json", result.references.to_dict())
     if result.query_groups is not None:
         _write_json(staging / "query_groups.json", result.query_groups.to_dict())
+    if result.biological_context is not None:
+        _write_json(staging / "biological_context.json", result.biological_context.to_dict())
     if result.initial_session is not None:
         from .session import Session
         if not isinstance(result.initial_session, Session) or result.initial_session.kind != "valpas-session":
@@ -162,13 +167,16 @@ def _write_payload(result, staging, tables_only=False, report_settings=None):
     with (staging / "README.md").open("x", encoding="utf-8") as handle:
         handle.write(README)
     inventory = {p.name: {"sha256": _digest(p), "size_bytes": p.stat().st_size} for p in sorted(staging.iterdir())}
-    _write_json(staging / MARKER, {"schema_version": 3, "kind": KIND, "complete": True,
-        "comparison_id": result.comparison_id, "created_at": datetime.now(timezone.utc).isoformat(),
+    _write_json(staging / MARKER, {"schema_version": 4, "kind": KIND, "complete": True,
+        "comparison_id": result.comparison_id, "session_content_id": session_content_id(result),
+        "pair_diagnostic_plans": [p.to_dict() for p in result.pair_diagnostic_plans],
+        "pair_diagnostics_status": "not_computed", "biological_context": result.biological_context is not None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "software_version": __version__, "policy_versions": POLICY_VERSIONS,
         "settings": result.settings.to_dict(), "dataset": thaw(result.dataset),
         "scope": {"analysis": "all_declared_queries_under_pool_policy", "tables_only": tables_only, "html": not tables_only},
         "report": report,
-        **({"b2_session": {"schema_version": 1}} if result.initial_session is not None else {}),
+        **({"b2_session": {"schema_version": 2}} if result.initial_session is not None else {}),
         **({"b2_references": {"schema_version": 1, "query_groups": result.query_groups is not None,
                               "provenance_hash": result.reference_provenance_hash}}
            if result.references is not None else {}),
@@ -188,33 +196,36 @@ def _checked_metadata(directory):
     if marker.is_symlink() or not marker.is_file():
         fail("bundle", "missing regular comparison.json completion record")
     m = _json(_read(marker), "bundle")
+    if not isinstance(m, dict) or type(m.get("schema_version")) is not int or m["schema_version"] != 4:
+        fail("bundle.schema_version", "only comparison-result schema version 4 is supported; no migrations")
     keys(m, ("schema_version", "kind", "complete", "comparison_id", "created_at", "software_version",
              "policy_versions", "settings", "dataset", "scope", "normalized_inputs", "input_fingerprints",
-             "source_fingerprints", "warnings", "table_schema", "tables", "inventory"),
-         ("report", "b1", "b2_references", "b2_session") if m.get("schema_version") == 3 else
-         ("report", "b1") if m.get("schema_version") == 2 else ("b1",), field="bundle")
-    if type(m["schema_version"]) is not int or m["schema_version"] not in (1, 2, 3) or m["kind"] != KIND or m["complete"] is not True:
+             "source_fingerprints", "warnings", "table_schema", "tables", "inventory", "report", "b1",
+             "session_content_id", "pair_diagnostic_plans", "pair_diagnostics_status", "biological_context"),
+         ("b2_references", "b2_session"), field="bundle")
+    if m["kind"] != KIND or m["complete"] is not True:
         fail("bundle", "not a completed supported comparison-result bundle", remediation="Use load_input_bundle for A1 input bundles; regenerate incomplete comparison bundles.")
+    if type(m["biological_context"]) is not bool or m["pair_diagnostics_status"] != "not_computed":
+        fail("bundle", "expected biological context boolean and not_computed pair diagnostics status")
+    if not isinstance(m["pair_diagnostic_plans"], list):
+        fail("bundle.pair_diagnostic_plans", "expected normalized plan list")
+    plans = tuple(PairDiagnosticPlan.from_dict(p) for p in m["pair_diagnostic_plans"])
+    if [p.to_dict() for p in plans] != m["pair_diagnostic_plans"]:
+        fail("bundle.pair_diagnostic_plans", "plans must include normalized defaults")
     columns = dict(TABLE_COLUMNS)
-    if m["schema_version"] >= 2:
-        keys(m.get("report"), ("settings", "profiles", "payload"), field="bundle.report")
-        ReportSettings.from_dict(m["report"]["settings"])
-        if type(m["report"]["profiles"]) is not bool:
-            fail("bundle.report", "profiles must be boolean")
-        if m["report"]["profiles"]:
-            columns.update(PROFILE_COLUMNS)
-    if m["schema_version"] == 3:
-        keys(m.get("b1"), ("sample_metadata", "diagnostic_requests"), field="bundle.b1")
-        if type(m["b1"]["sample_metadata"]) is not bool or not isinstance(m["b1"]["diagnostic_requests"], list):
-            fail("bundle.b1", "expected metadata boolean and normalized request list")
-        requests = tuple(DiagnosticRequest.from_dict(r) for r in m["b1"]["diagnostic_requests"])
-        if [r.to_dict() for r in requests] != m["b1"]["diagnostic_requests"]:
-            fail("bundle.b1", "requests must include normalized defaults")
-        columns.update(b1_columns(m["b1"]["sample_metadata"], requests))
-    elif "b1" in m and m["b1"] != {"sample_metadata": False, "diagnostic_requests": []}:
-        # Accept an empty extension on synthetic legacy fixtures, never B1 data
-        # masquerading as an older schema. Genuine A2/A3 bundles have no b1 key.
-        fail("bundle.b1", "B1 data requires schema version 3")
+    keys(m["report"], ("settings", "profiles", "payload"), field="bundle.report")
+    ReportSettings.from_dict(m["report"]["settings"])
+    if type(m["report"]["profiles"]) is not bool:
+        fail("bundle.report", "profiles must be boolean")
+    if m["report"]["profiles"]:
+        columns.update(PROFILE_COLUMNS)
+    keys(m["b1"], ("sample_metadata", "diagnostic_requests"), field="bundle.b1")
+    if type(m["b1"]["sample_metadata"]) is not bool or not isinstance(m["b1"]["diagnostic_requests"], list):
+        fail("bundle.b1", "expected metadata boolean and normalized request list")
+    requests = tuple(DiagnosticRequest.from_dict(r) for r in m["b1"]["diagnostic_requests"])
+    if [r.to_dict() for r in requests] != m["b1"]["diagnostic_requests"]:
+        fail("bundle.b1", "requests must include normalized defaults")
+    columns.update(b1_columns(m["b1"]["sample_metadata"], requests))
     if "b2_references" in m:
         extension = m["b2_references"]
         keys(extension, ("schema_version", "query_groups", "provenance_hash"), field="bundle.b2_references")
@@ -225,29 +236,30 @@ def _checked_metadata(directory):
         fail("bundle.schema", "unsupported policy versions or table schema")
     scope = m["scope"]
     keys(scope, ("analysis", "tables_only", "html"), field="bundle.scope")
-    if scope["analysis"] != "all_declared_queries_under_pool_policy" or type(scope["html"]) is not bool or type(scope["tables_only"]) is not bool or scope["html"] == scope["tables_only"] or (m["schema_version"] == 1 and scope["html"]):
+    if scope["analysis"] != "all_declared_queries_under_pool_policy" or type(scope["html"]) is not bool or type(scope["tables_only"]) is not bool or scope["html"] == scope["tables_only"]:
         fail("bundle.scope", "unsupported analysis/report scope")
-    if m["schema_version"] >= 2 and (m["report"]["payload"] is not None) != scope["html"]:
+    if (m["report"]["payload"] is not None) != scope["html"]:
         fail("bundle.report", "payload presence differs from scope")
     if not isinstance(m["normalized_inputs"], list) or len(m["normalized_inputs"]) < 2:
         fail("bundle.normalized_inputs", "at least two normalized outputs required")
     named = {"README.md"}
+    if m["biological_context"]:
+        named.add("biological_context.json")
     if "b2_session" in m:
         keys(m["b2_session"], ("schema_version",), field="bundle.b2_session")
-        if type(m["b2_session"]["schema_version"]) is not int or m["b2_session"]["schema_version"] != 1:
+        if type(m["b2_session"]["schema_version"]) is not int or m["b2_session"]["schema_version"] != 2:
             fail("bundle.b2_session", "unsupported session extension")
         named.add("initial_session.json")
     if "b2_references" in m:
         named.add("references.json")
         if m["b2_references"]["query_groups"]:
             named.add("query_groups.json")
-    if m["schema_version"] == 3 and m["b1"]["sample_metadata"]:
+    if m["b1"]["sample_metadata"]:
         named.add("sample_metadata.json")
-    if m["schema_version"] >= 2:
-        if m["report"]["profiles"]:
-            named.add("profiles.json")
-        if scope["html"]:
-            named.update(("report.html", "report_payload.json"))
+    if m["report"]["profiles"]:
+        named.add("profiles.json")
+    if scope["html"]:
+        named.update(("report.html", "report_payload.json"))
     for i, item in enumerate(m["normalized_inputs"]):
         keys(item, ("descriptor", "path", "warnings"), field="bundle.normalized_inputs")
         if item["path"] != f"normalized-{i:04d}.jsonl.gz":
@@ -301,7 +313,7 @@ def _validate_tables(result, directory, metadata):
 
 
 def load_comparison_bundle(directory):
-    """Reload normalized v1/v2/v3 with completion/inventory/schema/parity checks.
+    """Reload current schema 4 with completion/inventory/schema/parity checks.
 
     Original source paths are provenance only and are never opened. Reading the
     normalized values recomputes saved-value ranks/metrics, not associations.
@@ -325,16 +337,21 @@ def load_comparison_bundle(directory):
                     pairs[pair] = PairValue(**row)
             outputs.append(ComparisonInput(d, pairs, tuple(Issue(**w) for w in item["warnings"])))
         profiles = None
-        report_settings = None
-        if m["schema_version"] >= 2:
-            report_settings = ReportSettings.from_dict(m["report"]["settings"])
-            if m["report"]["profiles"]:
-                profiles = ProfileData.from_dict(_json(_read(directory / "profiles.json"), "bundle.profiles"))
-        metadata, requests = None, ()
-        if m["schema_version"] == 3:
-            if m["b1"]["sample_metadata"]:
-                metadata = SampleMetadata.from_dict(_json(_read(directory / "sample_metadata.json"), "bundle.sample_metadata"))
-            requests = tuple(DiagnosticRequest.from_dict(r) for r in m["b1"]["diagnostic_requests"])
+        report_settings = ReportSettings.from_dict(m["report"]["settings"])
+        report_settings.presentation.validate_binding(outputs)
+        if m["report"]["profiles"]:
+            profiles = ProfileData.from_dict(_json(_read(directory / "profiles.json"), "bundle.profiles"))
+        metadata = None
+        if m["b1"]["sample_metadata"]:
+            metadata = SampleMetadata.from_dict(_json(_read(directory / "sample_metadata.json"), "bundle.sample_metadata"))
+        requests = tuple(DiagnosticRequest.from_dict(r) for r in m["b1"]["diagnostic_requests"])
+        plans = tuple(PairDiagnosticPlan.from_dict(p) for p in m["pair_diagnostic_plans"])
+        context = None
+        if m["biological_context"]:
+            raw_context = _json(_read(directory / "biological_context.json"), "bundle.biological_context")
+            context = BiologicalContext.from_dict(raw_context)
+            if context.to_dict() != raw_context:
+                fail("bundle.biological_context", "context must include normalized defaults")
         references, groups = None, None
         if "b2_references" in m:
             references = ReferenceData.from_dict(_json(_read(directory / "references.json"), "bundle.references"))
@@ -342,21 +359,24 @@ def load_comparison_bundle(directory):
                 groups = QueryGroups.from_dict(_json(_read(directory / "query_groups.json"), "bundle.query_groups"))
         result = compare_results(outputs, ComparisonSettings.from_dict(m["settings"]), dataset=m["dataset"],
                                  profiles=profiles, sample_metadata=metadata, diagnostic_requests=requests,
-                                 references=references, query_groups=groups)
+                                 references=references, query_groups=groups,
+                                 pair_diagnostic_plans=plans, biological_context=context)
         if "b2_references" in m and result.reference_provenance_hash != m["b2_references"]["provenance_hash"]:
             fail("bundle.b2_references", "normalized reference provenance hash mismatch")
         result = replace(result, report_settings=report_settings)
+        if result.comparison_id != m["comparison_id"] or thaw(result.input_fingerprints) != m["input_fingerprints"]:
+            fail("bundle.comparison_id", "normalized content/settings identity mismatch (including software/policy version)")
+        if session_content_id(result) != m["session_content_id"]:
+            fail("bundle.session_content_id", "descriptive content binding mismatch")
         if "b2_session" in m:
             from .session import load_session
             session = load_session(directory / "initial_session.json", result=result, settings=report_settings)
             result = replace(result, initial_session=session)
-        if result.comparison_id != m["comparison_id"] or thaw(result.input_fingerprints) != m["input_fingerprints"]:
-            fail("bundle.comparison_id", "normalized content/settings identity mismatch (including software/policy version)")
         if canonical_json([asdict(w) for w in result.warnings]) != canonical_json(m["warnings"]):
             fail("bundle.warnings", "warnings differ from normalized metadata")
         _validate_tables(result, directory, m)
         if m["scope"]["html"]:
-            _validate_legacy_report(result, directory, m, report_settings)
+            _validate_report(result, directory, m, report_settings)
         # Prevent overwrite of a bundle actively supplying this result, even
         # though the original pre-export paths are not needed for reproduction.
         protected = tuple(str(p.resolve()) for p in directory.iterdir())
@@ -367,22 +387,8 @@ def load_comparison_bundle(directory):
         fail("bundle", "cannot reload comparison bundle: " + str(exc), remediation="Use an intact completed comparison bundle or regenerate from saved inputs.")
 
 
-def _legacy_payload_projection(payload):
-    """A3 payload shape; only the known additive B1 presentation changes removed."""
-    payload = thaw(payload)
-    if payload.pop("sample_metadata", None) is not None:
-        fail("bundle.report", "legacy report cannot contain B1 metadata")
-    payload["omissions"] = [s.replace("; sample metadata;", ";") for s in payload["omissions"]]
-    return payload
-
-
-def _validate_legacy_report(result, directory, metadata, settings):
-    """Old assets have verified inventory hashes, not current-asset byte parity.
-
-    Independently validate their stored/embedded payload against normalized A3
-    science and settings. Regeneration deliberately uses the current assets.
-    Do not render the new payload here: its extra bytes may exceed an old budget.
-    """
+def _validate_report(result, directory, metadata, settings):
+    """Validate the complete current payload, embedded copy, budget and digest."""
     from .browser import build_report_payload
     raw = (directory / "report_payload.json").read_text(encoding="utf-8")
     actual = _json(raw, "bundle.report")
@@ -392,22 +398,8 @@ def _validate_legacy_report(result, directory, metadata, settings):
     html = (directory / "report.html").read_text(encoding="utf-8")
     opening = '<script id="comparison-data" type="application/json">'
     embedded = html.split(opening)
-    projection = _legacy_payload_projection if metadata["schema_version"] == 2 else thaw
-    if "b2_references" not in metadata and ("references" in actual or "reference_provenance_hash" in actual):
-        fail("bundle.report", "reference payload requires the reference extension")
-    # Pre-session v3 (including references) validates saved assets/inventory and
-    # exact normalized payload, not today's changed JS. Only known absent keys
-    # are projected; present session keys remain fully checked.
-    if "b2_session" not in metadata:
-        if actual.get("initial_session") is not None:
-            fail("bundle.report", "initial session requires the session extension")
-        for name in ("session_content_id", "session_contract", "initial_session"):
-            if name not in actual:
-                expected.pop(name, None)
-    # Session-bearing bundles retain exact complete normalized session/payload
-    # parity. Only inventoried presentation assets may predate current assets.
     if (record != metadata["report"]["payload"] or len(data) > settings.max_payload_bytes or
-            canonical_json(projection(actual)) != canonical_json(projection(expected)) or
+            canonical_json(actual) != canonical_json(expected) or
             len(embedded) != 2 or embedded[1].split("</script>", 1)[0] != safe_json(actual)):
         fail("bundle.report", "report differs from normalized saved values/settings")
 
